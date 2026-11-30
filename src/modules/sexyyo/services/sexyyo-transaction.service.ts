@@ -23,6 +23,8 @@ import {
   SexyyoWithdrawDto,
 } from "../dto/sexyyo-transaction.dto";
 import { SexyyoAuthService } from "./sexyyo-auth.service";
+import { CheckoutSession, Merchant } from "../checkout.entities";
+import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 
 @Injectable()
 export class SexyyoTransactionService {
@@ -206,6 +208,7 @@ export class SexyyoTransactionService {
       where: {
         account_number: recipientQuery,
         currency: dto.currency,
+        type: AccountTypes.SAVING,
       },
     });
 
@@ -224,10 +227,8 @@ export class SexyyoTransactionService {
       }
     }
 
-    if (!targetAccountLookup) {
-      throw new NotFoundException(
-        `Recipient account '${dto.recipient_account_number}' not found for ${dto.currency}.`
-      );
+    if (!(await this.isUserTransferRecipient(targetAccountLookup))) {
+      throw new NotFoundException("Recipient wallet not found.");
     }
 
     const paymentRef = this.generateRef("TRF");
@@ -443,13 +444,17 @@ export class SexyyoTransactionService {
     }
   }
 
+  private async isUserTransferRecipient(account: Account | null) {
+    return !!account?.user_id && !(await this.dataSource.getRepository(Merchant).existsBy({ owner_id: account.user_id }));
+  }
+
   async lookupRecipient(query: string, currency: Currency) {
+    if (typeof query !== "string" || !query.trim() || !WALLET_CURRENCIES.includes(currency)) {
+      throw new BadRequestException("A recipient and supported wallet currency are required.");
+    }
     const trimmed = query.trim();
     let account = await this.accountRepo.findOne({
-      where: [
-        { account_number: trimmed, currency },
-        { account_name: trimmed, currency },
-      ],
+      where: { account_number: trimmed, currency, type: AccountTypes.SAVING },
     });
 
     if (!account) {
@@ -467,10 +472,8 @@ export class SexyyoTransactionService {
       }
     }
 
-    if (!account) {
-      throw new NotFoundException(
-        `Recipient matching '${query}' for currency ${currency} not found.`
-      );
+    if (!(await this.isUserTransferRecipient(account))) {
+      throw new NotFoundException("Recipient wallet not found.");
     }
 
     return {
@@ -580,7 +583,7 @@ export class SexyyoTransactionService {
 
   async getUserTransactionHistory(userId: number, limit = 20, offset = 0) {
     const userAccounts = await this.accountRepo.find({
-      where: { user_id: userId },
+      where: { user_id: userId, type: AccountTypes.SAVING, currency: In(WALLET_CURRENCIES) },
       select: ["account_number", "currency"],
     });
 
@@ -600,8 +603,17 @@ export class SexyyoTransactionService {
       skip: offset,
     });
 
+    const sessionIds = [...new Set(items.map((entry) => entry.ini_reference).filter((id) => typeof id === "string" && /^[\da-f-]{36}$/i.test(id)))];
+    const sessions = sessionIds.length ? await this.dataSource.getRepository(CheckoutSession).findBy({ id: In(sessionIds) }) : [];
+    const sessionMap = new Map(sessions.map((session) => [session.id, session]));
+
     return {
       items: items.map((trx) => ({
+        checkout: sessionMap.get(trx.ini_reference)?.payment_reference === trx.payment_ref && sessionMap.has(trx.ini_reference) ? {
+          session_id: trx.ini_reference,
+          merchant_slug: sessionMap.get(trx.ini_reference).merchant_slug,
+          merchant_order_id: sessionMap.get(trx.ini_reference).merchant_order_id,
+        } : undefined,
         id: trx.id,
         payment_ref: trx.payment_ref,
         amount: parseFloat(trx.amount?.toString() || "0"),

@@ -1,5 +1,6 @@
-import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, Length } from "class-validator";
+import { IsEnum, IsIn, IsNotEmpty, IsNumber, IsOptional, IsPositive, Length } from "class-validator";
 import { Currency } from "src/modules/account/dto/account.dto";
+import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 
 export class SexyyoCheckoutDto {
   @IsNumber()
@@ -28,7 +29,7 @@ export class SexyyoDepositDto {
   @IsPositive()
   amount: number;
 
-  @IsEnum(Currency)
+  @IsIn(WALLET_CURRENCIES)
   currency: Currency;
 
   @IsOptional()
@@ -46,7 +47,7 @@ export class SexyyoTransferDto {
   @IsPositive()
   amount: number;
 
-  @IsEnum(Currency)
+  @IsIn(WALLET_CURRENCIES)
   currency: Currency;
 
   @IsOptional()
@@ -58,7 +59,7 @@ export class SexyyoTransferDto {
 }
 
 export class SexyyoWithdrawDto {
-  @IsEnum(Currency)
+  @IsIn(WALLET_CURRENCIES)
   currency: Currency;
 
   @IsNumber()

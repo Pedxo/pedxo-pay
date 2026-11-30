@@ -9,10 +9,8 @@ import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { User } from "src/modules/account/entities/user.entity";
 import { Account } from "src/modules/account/entities/account.entity";
-import {
-  AccountTypes,
-  Currency,
-} from "src/modules/account/dto/account.dto";
+import { AccountTypes } from "src/modules/account/dto/account.dto";
+import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import {
   SexyyoLoginDto,
   SexyyoRegisterDto,
@@ -128,7 +126,7 @@ export class SexyyoAuthService {
         email_verified: !!userWithAccounts.email_verified,
         created_at: userWithAccounts.created_at,
       },
-      accounts: userWithAccounts.accounts,
+      accounts: this.walletAccounts(userWithAccounts.accounts),
     };
   }
 
@@ -199,7 +197,7 @@ export class SexyyoAuthService {
         email_verified: !!freshUser.email_verified,
         created_at: freshUser.created_at,
       },
-      accounts: freshUser.accounts,
+      accounts: this.walletAccounts(freshUser.accounts),
     };
   }
 
@@ -228,7 +226,7 @@ export class SexyyoAuthService {
         email_verified: !!refreshed.email_verified,
         created_at: refreshed.created_at,
       },
-      accounts: refreshed.accounts,
+      accounts: this.walletAccounts(refreshed.accounts),
     };
   }
 
@@ -280,15 +278,12 @@ export class SexyyoAuthService {
     return this.jwtService.signAsync(payload);
   }
 
+  private walletAccounts(accounts: Account[]) {
+    return accounts.filter((account) => account.type === AccountTypes.SAVING && WALLET_CURRENCIES.some((currency) => currency === account.currency));
+  }
+
   private async ensureUserWallets(user: User): Promise<void> {
-    const currencies = [
-      Currency.NGN,
-      Currency.USD,
-      Currency.GBP,
-      Currency.EUR,
-      Currency.USDT,
-      Currency.USDC,
-    ];
+    const currencies = WALLET_CURRENCIES;
 
     const existingAccounts = await this.accountRepo.find({
       where: { user_id: user.id, type: AccountTypes.SAVING },
