@@ -37,6 +37,12 @@ export class User {
   @Column({ default: false })
   email_verified: boolean;
 
+  @Column({ default: false })
+  is_restricted: boolean;
+
+  @Column({ type: "varchar", length: 255, nullable: true })
+  restriction_reason: string | null;
+
   @Exclude({ toPlainOnly: true })
   @Column({ nullable: true })
   otp_hash: string;

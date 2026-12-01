@@ -45,6 +45,12 @@ export class Account {
   })
   type: string;
 
+  @Column({ default: false })
+  is_restricted: boolean;
+
+  @Column({ type: "varchar", length: 255, nullable: true })
+  restriction_reason: string | null;
+
   @CreateDateColumn({
     type: "timestamp",
     precision: 0,

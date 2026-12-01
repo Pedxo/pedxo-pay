@@ -35,6 +35,8 @@ export class SexyyoWalletService {
         currency: acc.currency,
         symbol,
         balance: numBal,
+        is_restricted: !!acc.is_restricted,
+        restriction_reason: acc.restriction_reason || null,
         formatted_balance: `${symbol}${numBal.toLocaleString("en-US", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,

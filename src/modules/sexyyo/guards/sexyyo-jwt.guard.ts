@@ -1,6 +1,7 @@
 import {
   CanActivate,
   ExecutionContext,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
@@ -39,6 +40,10 @@ export class SexyyoJwtGuard implements CanActivate {
         secret,
       });
 
+      if (payload.type === "admin") {
+        throw new UnauthorizedException("Invalid user token");
+      }
+
       const user = await this.userRepo.findOne({
         where: { id: payload.sub },
         relations: ["accounts"],
@@ -48,9 +53,19 @@ export class SexyyoJwtGuard implements CanActivate {
         throw new UnauthorizedException("User no longer exists");
       }
 
+      if (user.is_restricted) {
+        throw new ForbiddenException(
+          user.restriction_reason ||
+            "Your account has been restricted. Please contact support."
+        );
+      }
+
       request.user = user;
       return true;
     } catch (err) {
+      if (err instanceof ForbiddenException) {
+        throw err;
+      }
       throw new UnauthorizedException("Session expired or invalid token. Please log in again.");
     }
   }
