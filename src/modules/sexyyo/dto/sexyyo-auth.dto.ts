@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsOptional, Length, Matches, MinLength } from "class-validator";
+import { IsEmail, IsNotEmpty, IsOptional, Length, MinLength } from "class-validator";
 
 export class SexyyoRegisterDto {
   @IsEmail({}, { message: "Please provide a valid email address." })
@@ -35,10 +35,6 @@ export class SexyyoSetPinDto {
   @IsNotEmpty()
   @Length(6, 6, { message: "PIN must be exactly 6 digits." })
   pin: string;
-
-  @IsOptional()
-  @Matches(/^\d{4,6}$/, { message: "Current PIN must be 4 to 6 digits." })
-  current_pin?: string;
 }
 
 export class SexyyoVerifyOtpDto {
