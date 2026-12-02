@@ -1,7 +1,6 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { In, Repository } from "typeorm";
-import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { Repository } from "typeorm";
 import { Account } from "src/modules/account/entities/account.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 
@@ -13,7 +12,7 @@ export class SexyyoWalletService {
 
   async getUserBalances(userId: number) {
     const accounts = await this.accountRepo.find({
-      where: { user_id: userId, type: AccountTypes.SAVING, currency: In(WALLET_CURRENCIES) },
+      where: { user_id: userId, type: AccountTypes.SAVING },
       order: { id: "ASC" },
     });
 

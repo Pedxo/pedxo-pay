@@ -2,7 +2,6 @@ import {
   Body,
   Controller,
   Get,
-  GoneException,
   HttpCode,
   HttpStatus,
   Post,
@@ -11,6 +10,7 @@ import {
 } from "@nestjs/common";
 import { SexyyoTransactionService } from "../services/sexyyo-transaction.service";
 import {
+  SexyyoCheckoutDto,
   SexyyoDepositDto,
   SexyyoTransferDto,
   SexyyoWithdrawDto,
@@ -28,8 +28,13 @@ export class SexyyoTransactionController {
   ) {}
 
   @Post("checkout")
-  checkout() {
-    throw new GoneException("Use a merchant-created checkout session.");
+  @UseGuards(SexyyoJwtGuard)
+  @HttpCode(HttpStatus.OK)
+  async checkout(
+    @CurrentUser() user: User,
+    @Body() dto: SexyyoCheckoutDto
+  ) {
+    return this.transactionService.checkout(user.id, dto);
   }
 
   @Post("transfer")
