@@ -29,7 +29,7 @@ export class SexyyoTransactionController {
 
   @Post("checkout")
   checkout() {
-    throw new GoneException("Use a merchant-created checkout session.");
+    throw new GoneException("Checkout is currently unavailable.");
   }
 
   @Post("transfer")
