@@ -18,10 +18,15 @@ import { SexyyoJwtGuard } from "./guards/sexyyo-jwt.guard";
 import { AdminJwtGuard } from "./guards/admin-jwt.guard";
 
 import { SexyyoMailService } from "./services/sexyyo-mail.service";
+import { CheckoutEvent, CheckoutSession, Merchant } from "./checkout.entities";
+import { CheckoutEventWorker } from "./checkout-event.worker";
+import { CheckoutFxService } from "./checkout-fx.service";
+import { MerchantCheckoutController, MerchantKeyGuard, PayerCheckoutController } from "./merchant-checkout.controller";
+import { MerchantCheckoutService } from "./merchant-checkout.service";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser]),
+    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser, Merchant, CheckoutSession, CheckoutEvent]),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
@@ -42,8 +47,14 @@ import { SexyyoMailService } from "./services/sexyyo-mail.service";
     SexyyoWalletController,
     SexyyoTransactionController,
     SexyyoAdminController,
+    MerchantCheckoutController,
+    PayerCheckoutController,
   ],
   providers: [
+    MerchantCheckoutService,
+    MerchantKeyGuard,
+    CheckoutFxService,
+    CheckoutEventWorker,
     SexyyoAuthService,
     SexyyoWalletService,
     SexyyoTransactionService,

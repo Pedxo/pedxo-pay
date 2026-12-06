@@ -1,19 +1,18 @@
 import {
   BadRequestException,
+  ConflictException,
   ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { IsNull, Repository } from "typeorm";
 import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { User } from "src/modules/account/entities/user.entity";
 import { Account } from "src/modules/account/entities/account.entity";
-import {
-  AccountTypes,
-  Currency,
-} from "src/modules/account/dto/account.dto";
+import { AccountTypes } from "src/modules/account/dto/account.dto";
+import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import {
   SexyyoLoginDto,
   SexyyoRegisterDto,
@@ -131,7 +130,7 @@ export class SexyyoAuthService {
         restriction_reason: userWithAccounts.restriction_reason || null,
         created_at: userWithAccounts.created_at,
       },
-      accounts: userWithAccounts.accounts,
+      accounts: this.walletAccounts(userWithAccounts.accounts),
     };
   }
 
@@ -211,7 +210,7 @@ export class SexyyoAuthService {
         restriction_reason: freshUser.restriction_reason || null,
         created_at: freshUser.created_at,
       },
-      accounts: freshUser.accounts,
+      accounts: this.walletAccounts(freshUser.accounts),
     };
   }
 
@@ -242,7 +241,7 @@ export class SexyyoAuthService {
         restriction_reason: refreshed.restriction_reason || null,
         created_at: refreshed.created_at,
       },
-      accounts: refreshed.accounts,
+      accounts: this.walletAccounts(refreshed.accounts),
     };
   }
 
@@ -251,8 +250,25 @@ export class SexyyoAuthService {
     if (pinError) {
       throw new BadRequestException(pinError);
     }
+    const user = await this.userRepo.findOne({ where: { id: userId } });
+    if (!user) throw new UnauthorizedException("User not found.");
+    const previousPin = user.transaction_pin;
+    if (
+      previousPin &&
+      (!dto.current_pin || !(await this.verifyPin(userId, dto.current_pin)))
+    ) {
+      throw new BadRequestException(
+        "Current transaction PIN is required and must be correct.",
+      );
+    }
     const hashedPin = await bcrypt.hash(dto.pin, 10);
-    await this.userRepo.update(userId, { transaction_pin: hashedPin });
+    const result = await this.userRepo.update(
+      { id: userId, transaction_pin: previousPin || IsNull() },
+      { transaction_pin: hashedPin },
+    );
+    if (result.affected !== 1) {
+      throw new ConflictException("Transaction PIN changed. Please try again.");
+    }
     this.pinAttemptsMap.delete(userId);
     return { success: true, message: "Transaction PIN created successfully." };
   }
@@ -294,15 +310,12 @@ export class SexyyoAuthService {
     return this.jwtService.signAsync(payload);
   }
 
+  private walletAccounts(accounts: Account[]) {
+    return accounts.filter((account) => account.type === AccountTypes.SAVING && WALLET_CURRENCIES.some((currency) => currency === account.currency));
+  }
+
   private async ensureUserWallets(user: User): Promise<void> {
-    const currencies = [
-      Currency.NGN,
-      Currency.USD,
-      Currency.GBP,
-      Currency.EUR,
-      Currency.USDT,
-      Currency.USDC,
-    ];
+    const currencies = WALLET_CURRENCIES;
 
     const existingAccounts = await this.accountRepo.find({
       where: { user_id: user.id, type: AccountTypes.SAVING },

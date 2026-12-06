@@ -1,6 +1,7 @@
 import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { Repository } from "typeorm";
+import { In, Repository } from "typeorm";
+import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import { Account } from "src/modules/account/entities/account.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 
@@ -12,7 +13,7 @@ export class SexyyoWalletService {
 
   async getUserBalances(userId: number) {
     const accounts = await this.accountRepo.find({
-      where: { user_id: userId, type: AccountTypes.SAVING },
+      where: { user_id: userId, type: AccountTypes.SAVING, currency: In(WALLET_CURRENCIES) },
       order: { id: "ASC" },
     });
 
@@ -52,7 +53,7 @@ export class SexyyoWalletService {
         instruction: "Transfer USD into this bank account to fund your wallet",
         bank_name: "Lead Bank",
         account_name: "Victor Chukwuma",
-        account_number: "210328641937",
+        account_number: "216328641937",
         wire_routing: "101019644",
         ach_routing: "101019644",
         account_type: "Checking",
