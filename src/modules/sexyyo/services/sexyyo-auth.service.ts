@@ -11,7 +11,7 @@ import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { User } from "src/modules/account/entities/user.entity";
 import { Account } from "src/modules/account/entities/account.entity";
-import { AccountTypes } from "src/modules/account/dto/account.dto";
+import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import {
   SexyyoLoginDto,
@@ -315,7 +315,14 @@ export class SexyyoAuthService {
   }
 
   private async ensureUserWallets(user: User): Promise<void> {
-    const currencies = WALLET_CURRENCIES;
+    const currencies = [
+      Currency.NGN,
+      Currency.USD,
+      Currency.GBP,
+      Currency.EUR,
+      Currency.USDT,
+      Currency.USDC,
+    ];
 
     const existingAccounts = await this.accountRepo.find({
       where: { user_id: user.id, type: AccountTypes.SAVING },
