@@ -36,6 +36,8 @@ export class SexyyoWalletService {
         currency: acc.currency,
         symbol,
         balance: numBal,
+        is_restricted: !!acc.is_restricted,
+        restriction_reason: acc.restriction_reason || null,
         formatted_balance: `${symbol}${numBal.toLocaleString("en-US", {
           minimumFractionDigits: 2,
           maximumFractionDigits: 2,
@@ -51,7 +53,7 @@ export class SexyyoWalletService {
         instruction: "Transfer USD into this bank account to fund your wallet",
         bank_name: "Lead Bank",
         account_name: "Victor Chukwuma",
-        account_number: "210328641937",
+        account_number: "216328641937",
         wire_routing: "101019644",
         ach_routing: "101019644",
         account_type: "Checking",

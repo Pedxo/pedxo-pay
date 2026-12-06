@@ -5,13 +5,17 @@ import { JwtModule } from "@nestjs/jwt";
 import { User } from "../account/entities/user.entity";
 import { Account } from "../account/entities/account.entity";
 import { Transactions } from "../transactions/entities/transaction.entity";
+import { AdminUser } from "./entities/admin-user.entity";
 import { SexyyoAuthController } from "./controllers/sexyyo-auth.controller";
 import { SexyyoWalletController } from "./controllers/sexyyo-wallet.controller";
 import { SexyyoTransactionController } from "./controllers/sexyyo-transaction.controller";
+import { SexyyoAdminController } from "./controllers/sexyyo-admin.controller";
 import { SexyyoAuthService } from "./services/sexyyo-auth.service";
 import { SexyyoWalletService } from "./services/sexyyo-wallet.service";
 import { SexyyoTransactionService } from "./services/sexyyo-transaction.service";
+import { SexyyoAdminService } from "./services/sexyyo-admin.service";
 import { SexyyoJwtGuard } from "./guards/sexyyo-jwt.guard";
+import { AdminJwtGuard } from "./guards/admin-jwt.guard";
 
 import { SexyyoMailService } from "./services/sexyyo-mail.service";
 import { CheckoutEvent, CheckoutSession, Merchant } from "./checkout.entities";
@@ -22,7 +26,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Account, Transactions, Merchant, CheckoutSession, CheckoutEvent]),
+    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser, Merchant, CheckoutSession, CheckoutEvent]),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
@@ -42,6 +46,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoAuthController,
     SexyyoWalletController,
     SexyyoTransactionController,
+    SexyyoAdminController,
     MerchantCheckoutController,
     PayerCheckoutController,
   ],
@@ -53,8 +58,10 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoAuthService,
     SexyyoWalletService,
     SexyyoTransactionService,
+    SexyyoAdminService,
     SexyyoMailService,
     SexyyoJwtGuard,
+    AdminJwtGuard,
   ],
   exports: [
     SexyyoAuthService,

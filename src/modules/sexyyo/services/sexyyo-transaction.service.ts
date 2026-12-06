@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -94,6 +95,12 @@ export class SexyyoTransactionService {
           `Wallet for currency ${dto.currency} not found on your profile.`
         );
       }
+      if (userAccount.is_restricted) {
+        throw new ForbiddenException(
+          userAccount.restriction_reason ||
+            `Your ${dto.currency} wallet is currently restricted.`
+        );
+      }
 
       const currentBalance = parseFloat(userAccount.balance?.toString() || "0");
       if (currentBalance < dto.amount) {
@@ -183,7 +190,7 @@ export class SexyyoTransactionService {
       };
     } catch (err) {
       await queryRunner.rollbackTransaction();
-      if (err instanceof BadRequestException || err instanceof NotFoundException) {
+      if (err instanceof BadRequestException || err instanceof NotFoundException || err instanceof ForbiddenException) {
         throw err;
       }
       throw new BadRequestException(
@@ -261,6 +268,21 @@ export class SexyyoTransactionService {
         lock: { mode: "pessimistic_write" },
       });
 
+      if (recipientAccount.is_restricted) {
+        throw new ForbiddenException(
+          recipientAccount.restriction_reason ||
+            `Recipient ${dto.currency} wallet is currently restricted.`
+        );
+      }
+      if (recipientAccount.user_id) {
+        const recipientUser = await queryRunner.manager.findOne(User, {
+          where: { id: recipientAccount.user_id },
+        });
+        if (recipientUser?.is_restricted) {
+          throw new ForbiddenException("Recipient account is currently restricted.");
+        }
+      }
+
       const currentBalance = parseFloat(senderAccount.balance?.toString() || "0");
       if (currentBalance < dto.amount) {
         throw new BadRequestException(
@@ -333,7 +355,7 @@ export class SexyyoTransactionService {
       };
     } catch (err) {
       await queryRunner.rollbackTransaction();
-      if (err instanceof BadRequestException || err instanceof NotFoundException) {
+      if (err instanceof BadRequestException || err instanceof NotFoundException || err instanceof ForbiddenException) {
         throw err;
       }
       throw new BadRequestException(`Transfer failed: ${err.message}`);
@@ -370,6 +392,12 @@ export class SexyyoTransactionService {
       if (!userAccount) {
         throw new BadRequestException(
           `Wallet for currency ${dto.currency} not found on your profile.`
+        );
+      }
+      if (userAccount.is_restricted) {
+        throw new ForbiddenException(
+          userAccount.restriction_reason ||
+            `Your ${dto.currency} wallet is currently restricted.`
         );
       }
 
@@ -435,7 +463,7 @@ export class SexyyoTransactionService {
       };
     } catch (err) {
       await queryRunner.rollbackTransaction();
-      if (err instanceof BadRequestException || err instanceof NotFoundException) {
+      if (err instanceof BadRequestException || err instanceof NotFoundException || err instanceof ForbiddenException) {
         throw err;
       }
       throw new BadRequestException(`Withdrawal failed: ${err.message}`);
@@ -476,6 +504,18 @@ export class SexyyoTransactionService {
       throw new NotFoundException("Recipient wallet not found.");
     }
 
+    if (account.is_restricted) {
+      throw new ForbiddenException("Recipient wallet is currently restricted.");
+    }
+    if (account.user_id) {
+      const owner = await this.dataSource.getRepository(User).findOne({
+        where: { id: account.user_id },
+      });
+      if (owner?.is_restricted) {
+        throw new ForbiddenException("Recipient account is currently restricted.");
+      }
+    }
+
     return {
       found: true,
       account_number: account.account_number,
@@ -501,6 +541,24 @@ export class SexyyoTransactionService {
         throw new NotFoundException(
           `Account ${dto.account_number} not found for currency ${dto.currency}.`
         );
+      }
+
+      if (userAccount.is_restricted) {
+        throw new ForbiddenException(
+          userAccount.restriction_reason ||
+            `Account ${dto.account_number} (${dto.currency}) is restricted and cannot receive deposits.`
+        );
+      }
+      if (userAccount.user_id) {
+        const owner = await queryRunner.manager.findOne(User, {
+          where: { id: userAccount.user_id },
+        });
+        if (owner?.is_restricted) {
+          throw new ForbiddenException(
+            owner.restriction_reason ||
+              "User account is restricted and cannot receive deposits."
+          );
+        }
       }
 
       const poolAccount = await queryRunner.manager.findOne(Account, {
@@ -572,7 +630,7 @@ export class SexyyoTransactionService {
       };
     } catch (err) {
       await queryRunner.rollbackTransaction();
-      if (err instanceof BadRequestException || err instanceof NotFoundException) {
+      if (err instanceof BadRequestException || err instanceof NotFoundException || err instanceof ForbiddenException) {
         throw err;
       }
       throw new BadRequestException(`Top-up failed: ${err.message}`);

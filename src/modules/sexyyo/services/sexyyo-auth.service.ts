@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   UnauthorizedException,
 } from "@nestjs/common";
@@ -10,7 +11,7 @@ import { JwtService } from "@nestjs/jwt";
 import * as bcrypt from "bcrypt";
 import { User } from "src/modules/account/entities/user.entity";
 import { Account } from "src/modules/account/entities/account.entity";
-import { AccountTypes } from "src/modules/account/dto/account.dto";
+import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import {
   SexyyoLoginDto,
@@ -125,6 +126,8 @@ export class SexyyoAuthService {
         last_name: userWithAccounts.last_name,
         has_pin: !!userWithAccounts.transaction_pin,
         email_verified: !!userWithAccounts.email_verified,
+        is_restricted: !!userWithAccounts.is_restricted,
+        restriction_reason: userWithAccounts.restriction_reason || null,
         created_at: userWithAccounts.created_at,
       },
       accounts: this.walletAccounts(userWithAccounts.accounts),
@@ -176,6 +179,13 @@ export class SexyyoAuthService {
 
     this.loginAttemptsMap.delete(cleanEmail);
 
+    if (user.is_restricted) {
+      throw new ForbiddenException(
+        user.restriction_reason ||
+          "Your account has been restricted. Please contact support."
+      );
+    }
+
     // Ensure all 4 currency wallets exist
     await this.ensureUserWallets(user);
 
@@ -196,6 +206,8 @@ export class SexyyoAuthService {
         last_name: freshUser.last_name,
         has_pin: !!freshUser.transaction_pin,
         email_verified: !!freshUser.email_verified,
+        is_restricted: !!freshUser.is_restricted,
+        restriction_reason: freshUser.restriction_reason || null,
         created_at: freshUser.created_at,
       },
       accounts: this.walletAccounts(freshUser.accounts),
@@ -225,6 +237,8 @@ export class SexyyoAuthService {
         last_name: refreshed.last_name,
         has_pin: !!refreshed.transaction_pin,
         email_verified: !!refreshed.email_verified,
+        is_restricted: !!refreshed.is_restricted,
+        restriction_reason: refreshed.restriction_reason || null,
         created_at: refreshed.created_at,
       },
       accounts: this.walletAccounts(refreshed.accounts),
@@ -301,7 +315,14 @@ export class SexyyoAuthService {
   }
 
   private async ensureUserWallets(user: User): Promise<void> {
-    const currencies = WALLET_CURRENCIES;
+    const currencies = [
+      Currency.NGN,
+      Currency.USD,
+      Currency.GBP,
+      Currency.EUR,
+      Currency.USDT,
+      Currency.USDC,
+    ];
 
     const existingAccounts = await this.accountRepo.find({
       where: { user_id: user.id, type: AccountTypes.SAVING },
@@ -364,6 +385,12 @@ export class SexyyoAuthService {
     const expiresAt = Date.now() + 10 * 60 * 1000;
 
     const user = await this.userRepo.findOne({ where: { email: cleanEmail } });
+    if (user?.is_restricted) {
+      throw new ForbiddenException(
+        user.restriction_reason ||
+          "Your account has been restricted. Please contact support."
+      );
+    }
     if (user) {
       const otpHash = await bcrypt.hash(otpCode, 8);
       await this.userRepo.update(user.id, {
@@ -394,6 +421,12 @@ export class SexyyoAuthService {
     const cleanEmail = email.toLowerCase().trim();
     const cleanOtp = otp.trim();
     const user = await this.userRepo.findOne({ where: { email: cleanEmail } });
+    if (user?.is_restricted) {
+      throw new ForbiddenException(
+        user.restriction_reason ||
+          "Your account has been restricted. Please contact support."
+      );
+    }
 
     if (user && user.otp_hash) {
       if (!user.otp_expires_at || Date.now() > Number(user.otp_expires_at)) {
@@ -436,6 +469,12 @@ export class SexyyoAuthService {
   async forgotPassword(email: string) {
     const cleanEmail = email.toLowerCase().trim();
     const user = await this.userRepo.findOne({ where: { email: cleanEmail } });
+    if (user?.is_restricted) {
+      throw new ForbiddenException(
+        user.restriction_reason ||
+          "Your account has been restricted. Please contact support."
+      );
+    }
     if (!user) {
       return {
         success: true,
@@ -467,6 +506,12 @@ export class SexyyoAuthService {
     const cleanEmail = email.toLowerCase().trim();
     const cleanOtp = otp.trim();
     const user = await this.userRepo.findOne({ where: { email: cleanEmail } });
+    if (user?.is_restricted) {
+      throw new ForbiddenException(
+        user.restriction_reason ||
+          "Your account has been restricted. Please contact support."
+      );
+    }
 
     if (!user || !user.otp_hash) {
       throw new BadRequestException("Invalid or expired reset code.");
