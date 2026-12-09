@@ -5,23 +5,8 @@ import { AccountTypes } from "../account/dto/account.dto";
 import { Account } from "../account/entities/account.entity";
 import { User } from "../account/entities/user.entity";
 import { Merchant } from "./checkout.entities";
+import { parseAllowedCheckoutUrl } from "./utils/checkout-env";
 import { WALLET_CURRENCIES } from "./utils/wallet-currencies";
-
-function httpsUrl(value: string) {
-  const url = new URL(value);
-  if (
-    url.protocol !== "https:" ||
-    url.username ||
-    url.password ||
-    url.hash ||
-    url.href.length > 2048
-  ) {
-    throw new Error(
-      "Use HTTPS URLs without embedded credentials or fragments.",
-    );
-  }
-  return url;
-}
 
 async function main() {
   const [slug, name, ownerEmail, webhook, ...origins] = process.argv.slice(2);
@@ -38,11 +23,9 @@ async function main() {
       'Usage: npm run merchant:create -- <slug> "<name>" <owner email> <webhook URL> <allowed return origin> [...]',
     );
   }
-  const webhookUrl = httpsUrl(webhook);
+  const webhookUrl = parseAllowedCheckoutUrl(webhook);
   const returnOrigins = origins.map((origin) => {
-    const url = httpsUrl(origin);
-    if (url.pathname !== "/" || url.search)
-      throw new Error("Supply origins without a path or query.");
+    const url = parseAllowedCheckoutUrl(origin, { requireOriginOnly: true });
     return url.origin;
   });
   await dataSource

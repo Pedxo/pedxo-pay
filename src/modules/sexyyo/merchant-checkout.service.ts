@@ -1,6 +1,7 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from "@nestjs/common";
@@ -19,6 +20,10 @@ import { CreateCheckoutDto, PayCheckoutDto } from "./checkout.dto";
 import { CheckoutFxService } from "./checkout-fx.service";
 import { SexyyoAuthService } from "./services/sexyyo-auth.service";
 import { SexyyoWalletService } from "./services/sexyyo-wallet.service";
+import {
+  getWalletCheckoutBaseUrl,
+  parseAllowedCheckoutUrl,
+} from "./utils/checkout-env";
 
 @Injectable()
 export class MerchantCheckoutService {
@@ -48,14 +53,8 @@ export class MerchantCheckoutService {
     }
     for (const target of [dto.success_url, dto.cancel_url]) {
       try {
-        const url = new URL(target);
-        if (
-          url.protocol !== "https:" ||
-          url.username ||
-          url.password ||
-          !merchant.return_origins.includes(url.origin)
-        )
-          throw new Error();
+        const url = parseAllowedCheckoutUrl(target);
+        if (!merchant.return_origins.includes(url.origin)) throw new Error();
       } catch {
         throw new BadRequestException("Checkout return URL is not allowed.");
       }
@@ -180,8 +179,31 @@ export class MerchantCheckoutService {
       ) {
         session.status = "cancelled";
         await manager.save(session);
+        await this.enqueue(manager, session, "checkout.cancelled");
       } else if (session.status === "paid") {
         throw new ConflictException("Paid checkouts must be refunded.");
+      }
+      return this.view(session);
+    });
+  }
+
+  async cancelByPayer(user: User, id: string) {
+    return this.database.transaction(async (manager) => {
+      const session = await this.lock(manager, id);
+      if (session.payer_id != null && session.payer_id !== user.id) {
+        throw new NotFoundException("Checkout not found.");
+      }
+      if (
+        session.status === "pending" &&
+        session.expires_at.getTime() > Date.now()
+      ) {
+        session.status = "cancelled";
+        await manager.save(session);
+        await this.enqueue(manager, session, "checkout.cancelled");
+      } else if (session.status === "paid") {
+        throw new ConflictException("Paid checkouts must be refunded.");
+      } else if (session.status === "refunded") {
+        throw new ConflictException("Refunded checkouts cannot be cancelled.");
       }
       return this.view(session);
     });
@@ -270,6 +292,22 @@ export class MerchantCheckoutService {
     const credit = accounts.find((account) => account.user_id === receiver);
     if (!debit || !credit || accounts.length !== 2)
       throw new ConflictException("Settlement wallets are unavailable.");
+    if (debit.is_restricted) {
+      throw new ForbiddenException(
+        debit.restriction_reason ||
+          (refund
+            ? `Merchant ${currency} wallet is currently restricted.`
+            : `Your ${currency} wallet is currently restricted.`),
+      );
+    }
+    if (credit.is_restricted) {
+      throw new ForbiddenException(
+        credit.restriction_reason ||
+          (refund
+            ? `Recipient ${currency} wallet is currently restricted.`
+            : `Merchant ${currency} wallet is currently restricted.`),
+      );
+    }
     if (!refund && session.expires_at.getTime() <= Date.now())
       throw new ConflictException("Checkout is no longer payable.");
     const debitOpening = Math.round(Number(debit.balance) * 100);
@@ -341,7 +379,7 @@ export class MerchantCheckoutService {
         data.status === "pending" && data.expires_at.getTime() <= Date.now()
           ? ("expired" as const)
           : data.status,
-      checkout_url: `https://wallet.pedxo.com/checkout?session=${encodeURIComponent(data.id)}`,
+      checkout_url: `${getWalletCheckoutBaseUrl()}/checkout?session=${encodeURIComponent(data.id)}`,
     };
   }
 }
