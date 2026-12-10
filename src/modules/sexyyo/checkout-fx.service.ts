@@ -1,6 +1,16 @@
-import { Injectable, ServiceUnavailableException } from "@nestjs/common";
+import {
+  Injectable,
+  Logger,
+  ServiceUnavailableException,
+} from "@nestjs/common";
 import { Currency } from "../account/dto/account.dto";
 import { CheckoutQuote } from "./checkout.entities";
+import {
+  LOCAL_DEV_USD_RATES,
+  isLocalCheckoutAllowed,
+  isProductionCheckoutEnv,
+  parseAllowedCheckoutUrl,
+} from "./utils/checkout-env";
 import { WALLET_CURRENCIES } from "./utils/wallet-currencies";
 
 export function calculateQuotes(
@@ -30,24 +40,62 @@ export function calculateQuotes(
 
 @Injectable()
 export class CheckoutFxService {
-  private cached?: { rates: Record<string, number>; expires: number };
+  private readonly logger = new Logger(CheckoutFxService.name);
+  private cached?: {
+    rates: Record<string, number>;
+    expires: number;
+    key: string;
+  };
   private pending?: Promise<Record<string, number>>;
+  private pendingKey?: string;
 
   async quote(usdMinor: number) {
-    if (this.cached && this.cached.expires > Date.now()) {
+    const rawUrl = process.env.PEDXO_USD_RATES_URL?.trim() || "";
+    const cacheKey = `${rawUrl}|${isProductionCheckoutEnv()}|${isLocalCheckoutAllowed()}`;
+    if (
+      this.cached &&
+      this.cached.expires > Date.now() &&
+      this.cached.key === cacheKey
+    ) {
       return calculateQuotes(usdMinor, this.cached.rates);
     }
-    this.pending ??= this.load().finally(() => {
-      this.pending = undefined;
-    });
+    if (!this.pending || this.pendingKey !== cacheKey) {
+      this.pendingKey = cacheKey;
+      this.pending = this.load(rawUrl, cacheKey).finally(() => {
+        if (this.pendingKey === cacheKey) {
+          this.pending = undefined;
+          this.pendingKey = undefined;
+        }
+      });
+    }
     return calculateQuotes(usdMinor, await this.pending);
   }
 
-  private async load(): Promise<Record<string, number>> {
+  private async load(
+    rawUrl: string,
+    cacheKey: string,
+  ): Promise<Record<string, number>> {
+    if (!rawUrl) {
+      if (!isLocalCheckoutAllowed()) {
+        throw new ServiceUnavailableException(
+          "Exchange rates are temporarily unavailable.",
+        );
+      }
+      this.logger.warn(
+        "PEDXO_USD_RATES_URL is unset; using non-production local development fallback FX rates.",
+      );
+      const rates = { ...LOCAL_DEV_USD_RATES };
+      this.cached = {
+        rates,
+        expires: Date.now() + 300_000,
+        key: cacheKey,
+      };
+      return rates;
+    }
+
     try {
-      const url = process.env.PEDXO_USD_RATES_URL;
-      if (!url || new URL(url).protocol !== "https:") throw new Error();
-      const response = await fetch(url, {
+      const parsed = parseAllowedCheckoutUrl(rawUrl);
+      const response = await fetch(parsed.href, {
         signal: AbortSignal.timeout(5000),
         redirect: "error",
       });
@@ -55,7 +103,11 @@ export class CheckoutFxService {
       const body = await response.json();
       if (body.base !== "USD") throw new Error();
       calculateQuotes(100, body.rates);
-      this.cached = { rates: body.rates, expires: Date.now() + 300_000 };
+      this.cached = {
+        rates: body.rates,
+        expires: Date.now() + 300_000,
+        key: cacheKey,
+      };
       return body.rates;
     } catch {
       throw new ServiceUnavailableException(

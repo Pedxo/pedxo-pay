@@ -43,25 +43,39 @@ export class SexyyoAdminService implements OnModuleInit {
   ) {}
 
   async onModuleInit() {
+    await this.ensureSeedAdmin();
+  }
+
+  private async ensureSeedAdmin() {
     const seedEmail = process.env.ADMIN_SEED_EMAIL?.toLowerCase().trim();
-    const seedPassword = process.env.ADMIN_SEED_PASSWORD;
+    const seedPassword = process.env.ADMIN_SEED_PASSWORD?.trim();
     if (!seedEmail || !seedPassword) {
       return;
     }
 
     try {
-      const count = await this.adminRepo.count();
-      if (count === 0) {
+      const existing = await this.adminRepo.findOne({ where: { email: seedEmail } });
+      if (!existing) {
         const password_hash = await bcrypt.hash(seedPassword, 12);
         const admin = this.adminRepo.create({
           email: seedEmail,
           password_hash,
-          full_name: process.env.ADMIN_SEED_NAME || "Super Admin",
+          full_name: process.env.ADMIN_SEED_NAME?.trim() || "Super Admin",
           role: "super_admin",
           is_active: true,
         });
         await this.adminRepo.save(admin);
         this.logger.log(`Seeded initial admin user: ${seedEmail}`);
+      } else {
+        const matches = await bcrypt.compare(seedPassword, existing.password_hash);
+        if (!matches || !existing.is_active) {
+          const password_hash = await bcrypt.hash(seedPassword, 12);
+          await this.adminRepo.update(existing.id, {
+            password_hash,
+            is_active: true,
+          });
+          this.logger.log(`Synchronized seeded admin credentials: ${seedEmail}`);
+        }
       }
     } catch (err) {
       this.logger.warn(`Admin auto-seed skipped: ${err?.message || err}`);
@@ -110,9 +124,14 @@ export class SexyyoAdminService implements OnModuleInit {
       );
     }
 
-    const secret = process.env.ADMIN_JWT_SECRET;
+    const secret = process.env.ADMIN_JWT_SECRET?.trim();
     if (!secret) {
       throw new UnauthorizedException("Server ADMIN_JWT_SECRET configuration is missing.");
+    }
+
+    const seedEmail = process.env.ADMIN_SEED_EMAIL?.toLowerCase().trim();
+    if (seedEmail && cleanEmail === seedEmail) {
+      await this.ensureSeedAdmin();
     }
 
     const admin = await this.adminRepo.findOne({ where: { email: cleanEmail } });

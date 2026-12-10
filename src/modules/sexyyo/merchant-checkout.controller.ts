@@ -98,4 +98,10 @@ export class PayerCheckoutController {
   ) {
     return this.checkout.pay(user, id, dto);
   }
+
+  @Post(":id/cancel")
+  @HttpCode(200)
+  cancel(@CurrentUser() user: User, @Param("id", ParseUUIDPipe) id: string) {
+    return this.checkout.cancelByPayer(user, id);
+  }
 }
