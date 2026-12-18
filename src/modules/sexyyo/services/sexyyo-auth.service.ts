@@ -45,13 +45,151 @@ export class SexyyoAuthService {
     private mailService: SexyyoMailService
   ) {}
 
+  private async verifyWithPedxoMain(
+    cleanEmail: string,
+    password: string
+  ): Promise<
+    | { status: "verified"; firstName: string; lastName: string }
+    | { status: "unverified"; message: string }
+    | { status: "invalid" }
+    | { status: "unavailable" }
+    | { status: "skipped" }
+  > {
+    if (
+      process.env.PEDXO_MAIN_AUTH_SYNC === "false" ||
+      (process.env.NODE_ENV === "test" && !process.env.PEDXO_MAIN_API_URL)
+    ) {
+      return { status: "skipped" };
+    }
+
+    const baseUrl = (
+      process.env.PEDXO_MAIN_API_URL || "https://pedxo-back-project.onrender.com"
+    )
+      .trim()
+      .replace(/\/+$/, "");
+
+    try {
+      const response = await fetch(`${baseUrl}/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: cleanEmail, password }),
+        signal: AbortSignal.timeout(15000),
+      });
+
+      const data: any = await response.json().catch(() => ({}));
+
+      if (
+        response.ok &&
+        data?.accessToken &&
+        data?.result?.email?.toLowerCase().trim() === cleanEmail
+      ) {
+        return {
+          status: "verified",
+          firstName: data.result.firstName || "",
+          lastName: data.result.lastName || "",
+        };
+      }
+
+      if (
+        !response.ok &&
+        typeof data?.message === "string" &&
+        data.message.toLowerCase().includes("verify")
+      ) {
+        return { status: "unverified", message: data.message };
+      }
+
+      return { status: "invalid" };
+    } catch {
+      return { status: "unavailable" };
+    }
+  }
+
   async register(dto: SexyyoRegisterDto) {
+    const cleanEmail = dto.email.toLowerCase().trim();
     const existingUser = await this.userRepo.findOne({
-      where: { email: dto.email.toLowerCase().trim() },
+      where: { email: cleanEmail },
     });
 
     if (existingUser) {
-      throw new BadRequestException("An account with this email already exists.");
+      if (!existingUser.password) {
+        if (existingUser.is_restricted) {
+          throw new ForbiddenException(
+            existingUser.restriction_reason ||
+              "Your account has been restricted. Please contact support."
+          );
+        }
+
+        const pedxoMain = await this.verifyWithPedxoMain(cleanEmail, dto.password);
+        if (pedxoMain.status === "verified") {
+          const rawPin = dto.transaction_pin || dto.pin;
+          if (rawPin) {
+            const pinError = validateStrongPin(rawPin);
+            if (pinError) {
+              throw new BadRequestException(pinError);
+            }
+          }
+
+          const hashedPassword = await bcrypt.hash(dto.password, 10);
+          const hashedPin =
+            rawPin && !existingUser.transaction_pin
+              ? await bcrypt.hash(rawPin, 10)
+              : existingUser.transaction_pin;
+
+          const nextFirstName =
+            existingUser.first_name ||
+            dto.first_name ||
+            pedxoMain.firstName ||
+            cleanEmail.split("@")[0];
+          const nextLastName =
+            existingUser.last_name || dto.last_name || pedxoMain.lastName || "";
+
+          await this.userRepo.update(existingUser.id, {
+            password: hashedPassword,
+            transaction_pin: hashedPin,
+            first_name: nextFirstName,
+            last_name: nextLastName,
+            email_verified: true,
+            otp_hash: null,
+            otp_expires_at: null,
+          });
+
+          existingUser.first_name = nextFirstName;
+          existingUser.last_name = nextLastName;
+          await this.ensureUserWallets(existingUser);
+
+          const userWithAccounts = await this.userRepo.findOne({
+            where: { id: existingUser.id },
+            relations: ["accounts"],
+          });
+
+          const token = await this.generateToken(userWithAccounts);
+
+          return {
+            message: "Pedxo.com account synced with Pedxo Wallet.",
+            token,
+            email_sent: true,
+            otp_message: "Verified automatically via your Pedxo.com account.",
+            user: {
+              id: userWithAccounts.id,
+              email: userWithAccounts.email,
+              first_name: userWithAccounts.first_name,
+              last_name: userWithAccounts.last_name,
+              has_pin: !!userWithAccounts.transaction_pin,
+              email_verified: true,
+              is_restricted: !!userWithAccounts.is_restricted,
+              restriction_reason: userWithAccounts.restriction_reason || null,
+              created_at: userWithAccounts.created_at,
+            },
+            accounts: this.walletAccounts(userWithAccounts.accounts),
+          };
+        }
+
+        throw new BadRequestException(
+          "This email is already registered on Pedxo.com. Please Sign In with your Pedxo.com password, or use Forgot Password to set a wallet password."
+        );
+      }
+
+      throw new BadRequestException("An account with this email already exists. Please sign in instead.");
     }
 
     const pwError = validateStrongPassword(dto.password, {
@@ -145,15 +283,64 @@ export class SexyyoAuthService {
       );
     }
 
-    const user = await this.userRepo.findOne({
+    let user = await this.userRepo.findOne({
       where: { email: cleanEmail },
       relations: ["accounts"],
     });
 
-    const isPasswordValid =
+    let isPasswordValid =
       user && user.password
         ? await bcrypt.compare(dto.password, user.password)
         : false;
+
+    if (!isPasswordValid) {
+      const pedxoMain = await this.verifyWithPedxoMain(cleanEmail, dto.password);
+
+      if (pedxoMain.status === "verified") {
+        if (user?.is_restricted) {
+          throw new ForbiddenException(
+            user.restriction_reason ||
+              "Your account has been restricted. Please contact support."
+          );
+        }
+
+        const hashedPassword = await bcrypt.hash(dto.password, 10);
+        if (!user) {
+          user = await this.userRepo.save(
+            this.userRepo.create({
+              email: cleanEmail,
+              password: hashedPassword,
+              first_name: pedxoMain.firstName || cleanEmail.split("@")[0],
+              last_name: pedxoMain.lastName || "",
+              email_verified: true,
+            })
+          );
+        } else {
+          const nextFirstName =
+            user.first_name || pedxoMain.firstName || cleanEmail.split("@")[0];
+          const nextLastName = user.last_name || pedxoMain.lastName || "";
+          await this.userRepo.update(user.id, {
+            password: hashedPassword,
+            email_verified: true,
+            first_name: nextFirstName,
+            last_name: nextLastName,
+          });
+          user.password = hashedPassword;
+          user.email_verified = true;
+          user.first_name = nextFirstName;
+          user.last_name = nextLastName;
+        }
+        isPasswordValid = true;
+      } else if (pedxoMain.status === "unverified") {
+        throw new UnauthorizedException(
+          "Please verify your Pedxo.com email address first (check your inbox for the OTP), then sign in again."
+        );
+      } else if (user && !user.password && pedxoMain.status === "unavailable") {
+        throw new UnauthorizedException(
+          "Could not reach Pedxo.com to verify your password right now. Please try again in a moment or use Forgot Password to set a wallet password."
+        );
+      }
+    }
 
     if (!user || !user.password || !isPasswordValid) {
       const windowExpired = !attempt || now - attempt.windowStart > 15 * 60 * 1000;
