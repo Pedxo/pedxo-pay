@@ -27,6 +27,7 @@ export const LOCAL_DEV_PAYER_MIN_BALANCES: Readonly<
 > = Object.freeze({
   [Currency.USD]: 1000,
   [Currency.GBP]: 1000,
+  [Currency.EUR]: 1000,
   [Currency.NGN]: 2_000_000,
   [Currency.USDT]: 1000,
   [Currency.USDC]: 1000,

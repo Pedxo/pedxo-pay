@@ -3,6 +3,7 @@ export const DEFAULT_WALLET_CHECKOUT_URL = "https://wallet.pedxo.com";
 export const LOCAL_DEV_USD_RATES: Readonly<Record<string, number>> =
   Object.freeze({
     GBP: 0.79,
+    EUR: 0.92,
     NGN: 1500,
   });
 

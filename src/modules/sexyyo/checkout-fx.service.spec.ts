@@ -145,22 +145,23 @@ describe("checkout-env & CheckoutFxService", () => {
 
   describe("calculateQuotes", () => {
     test("computes locked quotes and rejects invalid or overflowing rates", () => {
-      expect(calculateQuotes(250, { GBP: 0.8, NGN: 1500 })).toEqual([
+      expect(calculateQuotes(250, { GBP: 0.8, EUR: 0.92, NGN: 1500 })).toEqual([
         { currency: Currency.USD, rate: 1, amount_minor: 250 },
         { currency: Currency.GBP, rate: 0.8, amount_minor: 200 },
+        { currency: Currency.EUR, rate: 0.92, amount_minor: 230 },
         { currency: Currency.NGN, rate: 1500, amount_minor: 375000 },
         { currency: Currency.USDT, rate: 1, amount_minor: 250 },
         { currency: Currency.USDC, rate: 1, amount_minor: 250 },
       ]);
 
-      expect(() => calculateQuotes(100, { GBP: 0, NGN: 1500 })).toThrow(
-        ServiceUnavailableException,
-      );
-      expect(() => calculateQuotes(100, { GBP: -1, NGN: 1500 })).toThrow(
-        ServiceUnavailableException,
-      );
       expect(() =>
-        calculateQuotes(0xffffffff, { GBP: 1, NGN: 10 }),
+        calculateQuotes(100, { GBP: 0, EUR: 0.92, NGN: 1500 }),
+      ).toThrow(ServiceUnavailableException);
+      expect(() =>
+        calculateQuotes(100, { GBP: -1, EUR: 0.92, NGN: 1500 }),
+      ).toThrow(ServiceUnavailableException);
+      expect(() =>
+        calculateQuotes(0xffffffff, { GBP: 1, EUR: 1, NGN: 10 }),
       ).toThrow(ServiceUnavailableException);
     });
   });
@@ -202,12 +203,17 @@ describe("checkout-env & CheckoutFxService", () => {
 
       global.fetch = jest.fn().mockResolvedValue({
         ok: true,
-        json: async () => ({ base: "USD", rates: { GBP: 0.77, NGN: 1600 } }),
+        json: async () => ({
+          base: "USD",
+          rates: { GBP: 0.77, EUR: 0.91, NGN: 1600 },
+        }),
       } as Response);
 
       const fx = new CheckoutFxService();
       const devQuotes = await fx.quote(500);
-      expect(devQuotes).toEqual(calculateQuotes(500, { GBP: 0.77, NGN: 1600 }));
+      expect(devQuotes).toEqual(
+        calculateQuotes(500, { GBP: 0.77, EUR: 0.91, NGN: 1600 }),
+      );
 
       // Switching env on same instance must NOT return stale cached dev quotes in prod
       process.env.APP_ENV = "production";
