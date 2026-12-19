@@ -12,7 +12,7 @@ import * as bcrypt from "bcrypt";
 import { User } from "src/modules/account/entities/user.entity";
 import { Account } from "src/modules/account/entities/account.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
-import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { USER_WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import {
   SexyyoLoginDto,
   SexyyoRegisterDto,
@@ -498,18 +498,11 @@ export class SexyyoAuthService {
   }
 
   private walletAccounts(accounts: Account[]) {
-    return accounts.filter((account) => account.type === AccountTypes.SAVING && WALLET_CURRENCIES.some((currency) => currency === account.currency));
+    return accounts.filter((account) => account.type === AccountTypes.SAVING && USER_WALLET_CURRENCIES.some((currency) => currency === account.currency));
   }
 
   private async ensureUserWallets(user: User): Promise<void> {
-    const currencies = [
-      Currency.NGN,
-      Currency.USD,
-      Currency.GBP,
-      Currency.EUR,
-      Currency.USDT,
-      Currency.USDC,
-    ];
+    const currencies = USER_WALLET_CURRENCIES;
 
     const existingAccounts = await this.accountRepo.find({
       where: { user_id: user.id, type: AccountTypes.SAVING },
