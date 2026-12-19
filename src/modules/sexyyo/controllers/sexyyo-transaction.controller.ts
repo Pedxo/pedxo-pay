@@ -1,16 +1,20 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   GoneException,
   HttpCode,
   HttpStatus,
+  Param,
+  ParseIntPipe,
   Post,
   Query,
   UseGuards,
 } from "@nestjs/common";
 import { SexyyoTransactionService } from "../services/sexyyo-transaction.service";
 import {
+  CreateBeneficiaryDto,
   SexyyoDepositDto,
   SexyyoTransferDto,
   SexyyoWithdrawDto,
@@ -59,6 +63,33 @@ export class SexyyoTransactionController {
     @Query("currency") currency: Currency
   ) {
     return this.transactionService.lookupRecipient(query, currency);
+  }
+
+  @Get("beneficiaries")
+  @UseGuards(SexyyoJwtGuard)
+  async listBeneficiaries(
+    @CurrentUser() user: User,
+    @Query("currency") currency?: Currency
+  ) {
+    return this.transactionService.listBeneficiaries(user.id, currency);
+  }
+
+  @Post("beneficiaries")
+  @UseGuards(SexyyoJwtGuard)
+  async saveBeneficiary(
+    @CurrentUser() user: User,
+    @Body() dto: CreateBeneficiaryDto
+  ) {
+    return this.transactionService.saveBeneficiary(user.id, dto);
+  }
+
+  @Delete("beneficiaries/:id")
+  @UseGuards(SexyyoJwtGuard)
+  async deleteBeneficiary(
+    @CurrentUser() user: User,
+    @Param("id", ParseIntPipe) id: number
+  ) {
+    return this.transactionService.deleteBeneficiary(user.id, id);
   }
 
   @Get("history")

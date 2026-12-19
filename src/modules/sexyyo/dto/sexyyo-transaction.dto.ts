@@ -1,6 +1,5 @@
-import { IsEnum, IsIn, IsNotEmpty, IsNumber, IsOptional, IsPositive, Length } from "class-validator";
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString, Length, MaxLength } from "class-validator";
 import { Currency } from "src/modules/account/dto/account.dto";
-import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
 
 export class SexyyoCheckoutDto {
   @IsNumber()
@@ -29,7 +28,7 @@ export class SexyyoDepositDto {
   @IsPositive()
   amount: number;
 
-  @IsIn(WALLET_CURRENCIES)
+  @IsEnum(Currency)
   currency: Currency;
 
   @IsOptional()
@@ -47,7 +46,7 @@ export class SexyyoTransferDto {
   @IsPositive()
   amount: number;
 
-  @IsIn(WALLET_CURRENCIES)
+  @IsEnum(Currency)
   currency: Currency;
 
   @IsOptional()
@@ -59,7 +58,7 @@ export class SexyyoTransferDto {
 }
 
 export class SexyyoWithdrawDto {
-  @IsIn(WALLET_CURRENCIES)
+  @IsEnum(Currency)
   currency: Currency;
 
   @IsNumber()
@@ -84,4 +83,18 @@ export class SexyyoWithdrawDto {
   @IsNotEmpty({ message: "Transaction PIN is required." })
   @Length(4, 6, { message: "PIN must be between 4 and 6 digits." })
   pin: string;
+}
+
+export class CreateBeneficiaryDto {
+  @IsNotEmpty({ message: "Recipient account number or email is required." })
+  @IsString()
+  recipient_query: string;
+
+  @IsEnum(Currency)
+  currency: Currency;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  nickname?: string;
 }
