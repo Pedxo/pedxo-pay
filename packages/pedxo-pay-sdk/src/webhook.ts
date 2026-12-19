@@ -31,7 +31,7 @@ export function verifyPedxoWebhookSignature(
   webhookSecret: string,
   toleranceSeconds = 300,
 ): boolean {
-  if (!webhookSecret || !signatureHeader) {
+  if (!webhookSecret || !signatureHeader || !rawBody || (Buffer.isBuffer(rawBody) && rawBody.length === 0)) {
     return false;
   }
   const parsed = parseSignatureHeader(signatureHeader);

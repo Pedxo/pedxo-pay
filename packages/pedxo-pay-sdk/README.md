@@ -1,4 +1,4 @@
-# `@pedxo/pay` — Pedxo Pay Checkout SDK
+# `pedxo-pay` — Pedxo Pay Checkout SDK
 
 Accept Pedxo Wallet payments in any marketplace or booking platform in minutes — Paystack-style.
 
@@ -14,10 +14,16 @@ npm run merchant:create -- my-store "My Store" owner@pedxo.com https://api.mysto
 
 ## 2. Backend Integration (Node / Express / NestJS / Next.js)
 
+Install the package:
+
+```bash
+npm install pedxo-pay
+```
+
 ### Initialize the client
 
 ```ts
-import { PedxoPay } from "@pedxo/pay";
+import { PedxoPay } from "pedxo-pay";
 
 export const pedxo = new PedxoPay({
   merchantKey: process.env.PEDXO_MERCHANT_SECRET_KEY!,
@@ -73,7 +79,7 @@ await pedxo.checkout.refundSession(sessionId);
 ## 3. Frontend Integration (React / Browser)
 
 ```ts
-import { redirectToCheckout, pollCheckoutStatus } from "@pedxo/pay";
+import { redirectToCheckout, pollCheckoutStatus } from "pedxo-pay/browser";
 
 // 1. Redirect user to Pedxo Wallet
 redirectToCheckout(data.checkout_url);
