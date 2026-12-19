@@ -6,7 +6,8 @@ import { Account } from "../account/entities/account.entity";
 import { User } from "../account/entities/user.entity";
 import { Merchant } from "./checkout.entities";
 import { parseAllowedCheckoutUrl } from "./utils/checkout-env";
-import { WALLET_CURRENCIES } from "./utils/wallet-currencies";
+import { createSavingWalletWithUniqueNumber } from "./utils/account-number";
+import { USER_WALLET_CURRENCIES, WALLET_CURRENCIES } from "./utils/wallet-currencies";
 
 async function main() {
   const [slug, name, ownerEmail, webhook, ...origins] = process.argv.slice(2);
@@ -37,17 +38,39 @@ async function main() {
       .findOneBy({ email: ownerEmail.toLowerCase() });
     if (!owner?.email_verified)
       throw new Error("Create and verify the settlement wallet user first.");
-    const wallets = await dataSource
-      .getRepository(Account)
-      .findBy({ user_id: owner.id, type: AccountTypes.SAVING });
-    if (
-      WALLET_CURRENCIES.some(
-        (currency) =>
-          wallets.filter((wallet) => wallet.currency === currency).length !== 1,
-      )
-    ) {
+    const accountRepo = dataSource.getRepository(Account);
+    const wallets = await accountRepo.findBy({
+      user_id: owner.id,
+      type: AccountTypes.SAVING,
+    });
+    const accountName =
+      `${owner.first_name || "User"} ${owner.last_name || ""}`.trim() ||
+      owner.email;
+
+    for (const currency of USER_WALLET_CURRENCIES) {
+      if (wallets.filter((wallet) => wallet.currency === currency).length === 0) {
+        const created = await createSavingWalletWithUniqueNumber(accountRepo, {
+          user_id: owner.id,
+          account_name: accountName,
+          currency,
+        });
+        wallets.push(created);
+        process.stdout.write(
+          `Provisioned missing ${currency} savings wallet (${created.account_number}) for ${owner.email}.\n`,
+        );
+      }
+    }
+
+    const invalidCounts = WALLET_CURRENCIES.map((currency) => ({
+      currency,
+      count: wallets.filter((wallet) => wallet.currency === currency).length,
+    })).filter((item) => item.count !== 1);
+
+    if (invalidCounts.length > 0) {
       throw new Error(
-        "The settlement user must have exactly one savings wallet in each supported currency.",
+        `The settlement user must have exactly one savings wallet per checkout currency. Problem currencies: ${invalidCounts
+          .map((d) => `${d.currency} (${d.count})`)
+          .join(", ")}.`,
       );
     }
     const key = randomBytes(32).toString("base64url");
