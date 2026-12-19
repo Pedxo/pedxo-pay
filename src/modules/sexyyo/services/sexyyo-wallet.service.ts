@@ -1,21 +1,84 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException, OnApplicationBootstrap, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { In, Repository } from "typeorm";
-import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { DataSource, In, Repository } from "typeorm";
+import { USER_WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
+import { randomizeSequentialSavingAccounts } from "../utils/randomize-account-numbers";
 import { Account } from "src/modules/account/entities/account.entity";
+import { User } from "src/modules/account/entities/user.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 
 @Injectable()
-export class SexyyoWalletService {
+export class SexyyoWalletService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(SexyyoWalletService.name);
+
   constructor(
-    @InjectRepository(Account) private accountRepo: Repository<Account>
+    @InjectRepository(Account) private accountRepo: Repository<Account>,
+    @InjectRepository(User) private userRepo?: Repository<User>,
+    @Optional() private dataSource?: DataSource
   ) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    if (
+      !this.dataSource ||
+      process.env.NODE_ENV === "test" ||
+      process.env.SKIP_ACCOUNT_NUMBER_MIGRATION === "true"
+    ) {
+      return;
+    }
+
+    try {
+      const result = await randomizeSequentialSavingAccounts(this.dataSource);
+      if (result.updated > 0) {
+        this.logger.log(
+          `Randomized ${result.updated} sequential saving wallet account numbers.`
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Sequential wallet account number migration skipped: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  }
 
   async getUserBalances(userId: number) {
     const accounts = await this.accountRepo.find({
-      where: { user_id: userId, type: AccountTypes.SAVING, currency: In(WALLET_CURRENCIES) },
+      where: { user_id: userId, type: AccountTypes.SAVING, currency: In(USER_WALLET_CURRENCIES) },
       order: { id: "ASC" },
     });
+
+    const existingCurrencies = new Set(accounts.map((acc) => acc.currency));
+    const missingCurrencies = USER_WALLET_CURRENCIES.filter(
+      (currency) => !existingCurrencies.has(currency)
+    );
+
+    if (missingCurrencies.length > 0) {
+      const user = this.userRepo
+        ? await this.userRepo.findOne({ where: { id: userId } })
+        : null;
+      const accountName =
+        (user
+          ? `${user.first_name || "User"} ${user.last_name || ""}`.trim() ||
+            user.email
+          : "") ||
+        accounts[0]?.account_name ||
+        "Pedxo User";
+
+      for (const currency of missingCurrencies) {
+        try {
+          const saved = await createSavingWalletWithUniqueNumber(this.accountRepo, {
+            user_id: userId,
+            account_name: accountName,
+            currency,
+          });
+          accounts.push(saved);
+        } catch {
+          // If a concurrent request provisioned this currency, pick it up below if needed
+        }
+      }
+    }
 
     const currencySymbols: Record<string, string> = {
       USD: "$",

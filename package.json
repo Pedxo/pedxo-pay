@@ -21,6 +21,7 @@
     "test:e2e": "jest --config ./test/jest-e2e.json",
     "typeorm": "ts-node -r tsconfig-paths/register ./node_modules/typeorm/cli",
     "merchant:create": "ts-node -r tsconfig-paths/register src/modules/sexyyo/merchant-create.ts",
+    "wallets:randomize-accounts": "ts-node -r tsconfig-paths/register src/modules/sexyyo/randomize-account-numbers.ts",
     "migration:run": "npm run typeorm migration:run -- -d ./src/config/typeorm.config.ts",
     "migration:generate": "npm run typeorm -- -d ./src/config/typeorm.config.ts migration:generate ./src/migrations/migrate_%npm_config_name",
     "migration:create": "npm run typeorm -- migration:create ./src/migrations/migrate_$npm_config_name",

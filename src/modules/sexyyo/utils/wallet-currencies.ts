@@ -7,3 +7,12 @@ export const WALLET_CURRENCIES: Currency[] = [
   Currency.USDT,
   Currency.USDC,
 ];
+
+export const USER_WALLET_CURRENCIES: Currency[] = [
+  Currency.NGN,
+  Currency.USD,
+  Currency.GBP,
+  Currency.EUR,
+  Currency.USDT,
+  Currency.USDC,
+];
