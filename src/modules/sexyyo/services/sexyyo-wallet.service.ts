@@ -2,6 +2,7 @@ import { Injectable, NotFoundException } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { In, Repository } from "typeorm";
 import { USER_WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
 import { Account } from "src/modules/account/entities/account.entity";
 import { User } from "src/modules/account/entities/user.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
@@ -12,23 +13,6 @@ export class SexyyoWalletService {
     @InjectRepository(Account) private accountRepo: Repository<Account>,
     @InjectRepository(User) private userRepo?: Repository<User>
   ) {}
-
-  private async generateNextAccountNumber(): Promise<string> {
-    const [latestSaving] = await this.accountRepo.find({
-      select: { account_number: true },
-      where: { type: AccountTypes.SAVING },
-      order: { id: "DESC" },
-      take: 1,
-    });
-
-    const baseStart = 1000000000;
-    const latestNum = latestSaving?.account_number
-      ? parseInt(latestSaving.account_number, 10)
-      : baseStart;
-
-    const nextNum = isNaN(latestNum) ? baseStart + 1 : latestNum + 1;
-    return nextNum.toString();
-  }
 
   async getUserBalances(userId: number) {
     const accounts = await this.accountRepo.find({
@@ -55,16 +39,11 @@ export class SexyyoWalletService {
 
       for (const currency of missingCurrencies) {
         try {
-          const nextAccNum = await this.generateNextAccountNumber();
-          const newAccount = this.accountRepo.create({
+          const saved = await createSavingWalletWithUniqueNumber(this.accountRepo, {
             user_id: userId,
             account_name: accountName,
-            account_number: nextAccNum,
             currency,
-            type: AccountTypes.SAVING,
-            balance: 0.0,
           });
-          const saved = await this.accountRepo.save(newAccount);
           accounts.push(saved);
         } catch {
           // If a concurrent request provisioned this currency, pick it up below if needed

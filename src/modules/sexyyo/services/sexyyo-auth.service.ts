@@ -13,6 +13,7 @@ import { User } from "src/modules/account/entities/user.entity";
 import { Account } from "src/modules/account/entities/account.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 import { USER_WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
 import {
   SexyyoLoginDto,
   SexyyoRegisterDto,
@@ -512,38 +513,14 @@ export class SexyyoAuthService {
 
     for (const currency of currencies) {
       if (!existingCurrencies.has(currency)) {
-        const nextAccNum = await this.generateNextAccountNumber();
         const accountName = `${user.first_name || "User"} ${user.last_name || ""}`.trim() || user.email;
-
-        const newAccount = this.accountRepo.create({
+        await createSavingWalletWithUniqueNumber(this.accountRepo, {
           user_id: user.id,
           account_name: accountName,
-          account_number: nextAccNum,
-          currency: currency,
-          type: AccountTypes.SAVING,
-          balance: 0.0,
+          currency,
         });
-
-        await this.accountRepo.save(newAccount);
       }
     }
-  }
-
-  private async generateNextAccountNumber(): Promise<string> {
-    const [latestSaving] = await this.accountRepo.find({
-      select: { account_number: true },
-      where: { type: AccountTypes.SAVING },
-      order: { id: "DESC" },
-      take: 1,
-    });
-
-    const baseStart = 1000000000;
-    const latestNum = latestSaving?.account_number
-      ? parseInt(latestSaving.account_number, 10)
-      : baseStart;
-
-    const nextNum = isNaN(latestNum) ? baseStart + 1 : latestNum + 1;
-    return nextNum.toString();
   }
 
   async sendOtp(email: string) {
