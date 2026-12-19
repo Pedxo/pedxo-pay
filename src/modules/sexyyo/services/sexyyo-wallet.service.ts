@@ -1,18 +1,47 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, Logger, NotFoundException, OnApplicationBootstrap, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { In, Repository } from "typeorm";
+import { DataSource, In, Repository } from "typeorm";
 import { USER_WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
+import { randomizeSequentialSavingAccounts } from "../utils/randomize-account-numbers";
 import { Account } from "src/modules/account/entities/account.entity";
 import { User } from "src/modules/account/entities/user.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
 
 @Injectable()
-export class SexyyoWalletService {
+export class SexyyoWalletService implements OnApplicationBootstrap {
+  private readonly logger = new Logger(SexyyoWalletService.name);
+
   constructor(
     @InjectRepository(Account) private accountRepo: Repository<Account>,
-    @InjectRepository(User) private userRepo?: Repository<User>
+    @InjectRepository(User) private userRepo?: Repository<User>,
+    @Optional() private dataSource?: DataSource
   ) {}
+
+  async onApplicationBootstrap(): Promise<void> {
+    if (
+      !this.dataSource ||
+      process.env.NODE_ENV === "test" ||
+      process.env.SKIP_ACCOUNT_NUMBER_MIGRATION === "true"
+    ) {
+      return;
+    }
+
+    try {
+      const result = await randomizeSequentialSavingAccounts(this.dataSource);
+      if (result.updated > 0) {
+        this.logger.log(
+          `Randomized ${result.updated} sequential saving wallet account numbers.`
+        );
+      }
+    } catch (error) {
+      this.logger.warn(
+        `Sequential wallet account number migration skipped: ${
+          error instanceof Error ? error.message : String(error)
+        }`
+      );
+    }
+  }
 
   async getUserBalances(userId: number) {
     const accounts = await this.accountRepo.find({

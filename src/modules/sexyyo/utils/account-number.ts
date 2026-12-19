@@ -4,7 +4,11 @@ import { AccountTypes, Currency } from "../../account/dto/account.dto";
 import { Account } from "../../account/entities/account.entity";
 
 export function generateRandomAccountNumber(): string {
-  return randomInt(1_000_000_000, 10_000_000_000).toString();
+  return randomInt(2_000_000_000, 9_000_000_000).toString();
+}
+
+export function isSequentialSavingAccountNumber(accountNumber: string): boolean {
+  return /^1000\d{6}$/.test(String(accountNumber || "").trim());
 }
 
 export function isDuplicateKeyError(error: any): boolean {
