@@ -1,0 +1,43 @@
+{
+  "name": "pedxo-pay",
+  "version": "1.0.0",
+  "description": "Official Pedxo Pay checkout SDK for marketplaces (session creation, HMAC webhook verification, and browser redirect/polling helpers).",
+  "publishConfig": {
+    "access": "public"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Pedxo/pedxo-pay.git",
+    "directory": "packages/pedxo-pay-sdk"
+  },
+  "homepage": "https://github.com/Pedxo/pedxo-pay/tree/main/packages/pedxo-pay-sdk#readme",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./browser": {
+      "types": "./dist/browser.d.ts",
+      "default": "./dist/browser.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepublishOnly": "npm run build"
+  },
+  "keywords": [
+    "pedxo",
+    "pedxo-pay",
+    "checkout",
+    "payments",
+    "wallet",
+    "webhooks"
+  ],
+  "license": "MIT"
+}

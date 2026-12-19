@@ -18,6 +18,7 @@ import {
 } from "src/modules/transactions/transactionEnum/transaction.enum";
 import { User } from "src/modules/account/entities/user.entity";
 import {
+  CreateBeneficiaryDto,
   SexyyoCheckoutDto,
   SexyyoDepositDto,
   SexyyoTransferDto,
@@ -25,7 +26,7 @@ import {
 } from "../dto/sexyyo-transaction.dto";
 import { SexyyoAuthService } from "./sexyyo-auth.service";
 import { CheckoutSession, Merchant } from "../checkout.entities";
-import { WALLET_CURRENCIES } from "../utils/wallet-currencies";
+import { Beneficiary } from "../entities/beneficiary.entity";
 
 @Injectable()
 export class SexyyoTransactionService {
@@ -210,32 +211,16 @@ export class SexyyoTransactionService {
       throw new BadRequestException("Invalid transaction PIN.");
     }
 
-    const recipientQuery = dto.recipient_account_number.trim();
-    let targetAccountLookup = await this.accountRepo.findOne({
-      where: {
-        account_number: recipientQuery,
-        currency: dto.currency,
-        type: AccountTypes.SAVING,
-      },
-    });
-
-    if (!targetAccountLookup) {
-      const user = await this.dataSource.getRepository(User).findOne({
-        where: { email: recipientQuery.toLowerCase() },
-      });
-      if (user) {
-        targetAccountLookup = await this.accountRepo.findOne({
-          where: {
-            user_id: user.id,
-            currency: dto.currency,
-            type: AccountTypes.SAVING,
-          },
-        });
-      }
-    }
+    const recipientQuery = this.extractRecipientIdentifier(
+      dto.recipient_account_number
+    );
+    const targetAccountLookup = await this.findRecipientWallet(
+      recipientQuery,
+      dto.currency
+    );
 
     if (!(await this.isUserTransferRecipient(targetAccountLookup))) {
-      throw new NotFoundException("Recipient wallet not found.");
+      throw new NotFoundException("Recipient Pedxo wallet not found.");
     }
 
     const paymentRef = this.generateRef("TRF");
@@ -256,6 +241,13 @@ export class SexyyoTransactionService {
       if (!senderAccount) {
         throw new BadRequestException(
           `Wallet for currency ${dto.currency} not found on your profile.`
+        );
+      }
+
+      if (senderAccount.is_restricted) {
+        throw new ForbiddenException(
+          senderAccount.restriction_reason ||
+            `Your ${dto.currency} wallet is currently restricted.`
         );
       }
 
@@ -472,22 +464,55 @@ export class SexyyoTransactionService {
     }
   }
 
-  private async isUserTransferRecipient(account: Account | null) {
-    return !!account?.user_id && !(await this.dataSource.getRepository(Merchant).existsBy({ owner_id: account.user_id }));
+  private extractRecipientIdentifier(rawQuery: string): string {
+    const trimmed = (rawQuery || "").trim();
+    if (trimmed.toLowerCase().startsWith("pedxo://")) {
+      try {
+        const parsed = new URL(trimmed);
+        const acc = parsed.searchParams.get("account") || parsed.searchParams.get("email");
+        if (acc) return acc.trim();
+      } catch {
+        // Fall through to raw trimmed string
+      }
+    }
+    if (trimmed.startsWith("{")) {
+      try {
+        const obj = JSON.parse(trimmed);
+        const acc = obj?.account_number || obj?.account || obj?.email;
+        if (typeof acc === "string" && acc.trim()) return acc.trim();
+      } catch {
+        // Fall through
+      }
+    }
+    return trimmed;
   }
 
-  async lookupRecipient(query: string, currency: Currency) {
-    if (typeof query !== "string" || !query.trim() || !WALLET_CURRENCIES.includes(currency)) {
-      throw new BadRequestException("A recipient and supported wallet currency are required.");
-    }
-    const trimmed = query.trim();
+  private async findRecipientWallet(
+    identifier: string,
+    currency: Currency
+  ): Promise<Account | null> {
     let account = await this.accountRepo.findOne({
-      where: { account_number: trimmed, currency, type: AccountTypes.SAVING },
+      where: { account_number: identifier, currency, type: AccountTypes.SAVING },
     });
 
     if (!account) {
+      const anyCurrencyAccount = await this.accountRepo.findOne({
+        where: { account_number: identifier, type: AccountTypes.SAVING },
+      });
+      if (anyCurrencyAccount?.user_id) {
+        account = await this.accountRepo.findOne({
+          where: {
+            user_id: anyCurrencyAccount.user_id,
+            currency,
+            type: AccountTypes.SAVING,
+          },
+        });
+      }
+    }
+
+    if (!account) {
       const user = await this.dataSource.getRepository(User).findOne({
-        where: { email: trimmed.toLowerCase() },
+        where: { email: identifier.toLowerCase() },
       });
       if (user) {
         account = await this.accountRepo.findOne({
@@ -500,13 +525,29 @@ export class SexyyoTransactionService {
       }
     }
 
+    return account;
+  }
+
+  private async isUserTransferRecipient(account: Account | null) {
+    return !!account?.user_id && !(await this.dataSource.getRepository(Merchant).existsBy({ owner_id: account.user_id }));
+  }
+
+  async lookupRecipient(query: string, currency: Currency) {
+    const supportedCurrencies = Object.values(Currency);
+    if (typeof query !== "string" || !query.trim() || !supportedCurrencies.includes(currency)) {
+      throw new BadRequestException("A recipient and supported wallet currency are required.");
+    }
+    const trimmed = this.extractRecipientIdentifier(query);
+    const account = await this.findRecipientWallet(trimmed, currency);
+
     if (!(await this.isUserTransferRecipient(account))) {
-      throw new NotFoundException("Recipient wallet not found.");
+      throw new NotFoundException("Recipient Pedxo wallet not found.");
     }
 
     if (account.is_restricted) {
       throw new ForbiddenException("Recipient wallet is currently restricted.");
     }
+    let ownerEmail: string | null = null;
     if (account.user_id) {
       const owner = await this.dataSource.getRepository(User).findOne({
         where: { id: account.user_id },
@@ -514,14 +555,78 @@ export class SexyyoTransactionService {
       if (owner?.is_restricted) {
         throw new ForbiddenException("Recipient account is currently restricted.");
       }
+      ownerEmail = owner?.email || null;
     }
 
     return {
       found: true,
+      user_id: account.user_id,
+      email: ownerEmail,
       account_number: account.account_number,
       account_name: account.account_name,
       currency: account.currency,
     };
+  }
+
+  async listBeneficiaries(userId: number, currency?: Currency) {
+    const repo = this.dataSource.getRepository(Beneficiary);
+    const where: any = { user_id: userId };
+    if (currency) {
+      where.currency = currency;
+    }
+    return repo.find({
+      where,
+      order: { created_at: "DESC", id: "DESC" },
+    });
+  }
+
+  async saveBeneficiary(userId: number, dto: CreateBeneficiaryDto) {
+    const resolved = await this.lookupRecipient(dto.recipient_query, dto.currency);
+    if (resolved.user_id === userId) {
+      throw new BadRequestException("You cannot save your own wallet as a beneficiary.");
+    }
+
+    const repo = this.dataSource.getRepository(Beneficiary);
+    const existing = await repo.findOne({
+      where: {
+        user_id: userId,
+        recipient_account_number: resolved.account_number,
+        currency: resolved.currency,
+      },
+    });
+
+    const nickname = dto.nickname?.trim() || null;
+    if (existing) {
+      if (nickname && nickname !== existing.nickname) {
+        await repo.update(existing.id, { nickname });
+        existing.nickname = nickname;
+      }
+      return existing;
+    }
+
+    return repo.save(
+      repo.create({
+        user_id: userId,
+        recipient_user_id: resolved.user_id,
+        recipient_account_number: resolved.account_number,
+        recipient_name: resolved.account_name,
+        recipient_email: resolved.email,
+        currency: resolved.currency,
+        nickname,
+      })
+    );
+  }
+
+  async deleteBeneficiary(userId: number, beneficiaryId: number) {
+    const repo = this.dataSource.getRepository(Beneficiary);
+    const existing = await repo.findOne({
+      where: { id: beneficiaryId, user_id: userId },
+    });
+    if (!existing) {
+      throw new NotFoundException("Beneficiary not found.");
+    }
+    await repo.delete({ id: beneficiaryId, user_id: userId });
+    return { success: true, id: beneficiaryId };
   }
 
   async depositTopUp(dto: SexyyoDepositDto) {
@@ -639,9 +744,33 @@ export class SexyyoTransactionService {
     }
   }
 
-  async getUserTransactionHistory(userId: number, limit = 20, offset = 0) {
+  private categorizeTransaction(
+    trx: Transactions,
+    hasCheckoutSession: boolean
+  ): "CHECKOUT" | "DEPOSIT" | "TRANSFER" | "PAYOUT" {
+    const ref = (trx.payment_ref || "").toUpperCase();
+    const text = `${trx.narration || ""} ${trx.description || ""}`.toLowerCase();
+
+    if (hasCheckoutSession || ref.startsWith("CHK-") || text.includes("checkout")) {
+      return "CHECKOUT";
+    }
+    if (
+      ref.startsWith("TRF-") ||
+      text.startsWith("transfer of") ||
+      text.includes("transfer to ") ||
+      text.includes("received transfer")
+    ) {
+      return "TRANSFER";
+    }
+    if (trx.type === TransactionTypes.DEPOSIT || ref.startsWith("DEP-") || Number(trx.amount) > 0) {
+      return "DEPOSIT";
+    }
+    return "PAYOUT";
+  }
+
+  async getUserTransactionHistory(userId: number, limit = 50, offset = 0) {
     const userAccounts = await this.accountRepo.find({
-      where: { user_id: userId, type: AccountTypes.SAVING, currency: In(WALLET_CURRENCIES) },
+      where: { user_id: userId, type: AccountTypes.SAVING },
       select: ["account_number", "currency"],
     });
 
@@ -666,26 +795,37 @@ export class SexyyoTransactionService {
     const sessionMap = new Map(sessions.map((session) => [session.id, session]));
 
     return {
-      items: items.map((trx) => ({
-        checkout: sessionMap.get(trx.ini_reference)?.payment_reference === trx.payment_ref && sessionMap.has(trx.ini_reference) ? {
-          session_id: trx.ini_reference,
-          merchant_slug: sessionMap.get(trx.ini_reference).merchant_slug,
-          merchant_order_id: sessionMap.get(trx.ini_reference).merchant_order_id,
-        } : undefined,
-        id: trx.id,
-        payment_ref: trx.payment_ref,
-        amount: parseFloat(trx.amount?.toString() || "0"),
-        currency: accountCurrencyMap.get(trx.account_number) || "USD",
-        opening_balance: parseFloat(trx.opening_balance?.toString() || "0"),
-        closing_balance: parseFloat(trx.closing_balance?.toString() || "0"),
-        type: trx.type,
-        status: trx.status,
-        narration: trx.narration,
-        description: trx.description,
-        initiator_name: trx.initiator_name,
-        recipient_name: trx.recipient_name,
-        created_at: trx.created_at,
-      })),
+      items: items.map((trx) => {
+        const matchedSession = sessionMap.get(trx.ini_reference);
+        const hasCheckoutSession =
+          !!matchedSession && matchedSession.payment_reference === trx.payment_ref;
+        const numericAmount = parseFloat(trx.amount?.toString() || "0");
+        return {
+          checkout: hasCheckoutSession
+            ? {
+                session_id: trx.ini_reference,
+                merchant_slug: matchedSession.merchant_slug,
+                merchant_order_id: matchedSession.merchant_order_id,
+              }
+            : undefined,
+          id: trx.id,
+          account_number: trx.account_number,
+          payment_ref: trx.payment_ref,
+          amount: numericAmount,
+          direction: numericAmount >= 0 ? "CREDIT" : "DEBIT",
+          category: this.categorizeTransaction(trx, hasCheckoutSession),
+          currency: accountCurrencyMap.get(trx.account_number) || "USD",
+          opening_balance: parseFloat(trx.opening_balance?.toString() || "0"),
+          closing_balance: parseFloat(trx.closing_balance?.toString() || "0"),
+          type: trx.type,
+          status: trx.status,
+          narration: trx.narration,
+          description: trx.description,
+          initiator_name: trx.initiator_name,
+          recipient_name: trx.recipient_name,
+          created_at: trx.created_at,
+        };
+      }),
       total,
       limit,
       offset,
