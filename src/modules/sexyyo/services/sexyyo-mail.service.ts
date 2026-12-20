@@ -96,4 +96,110 @@ export class SexyyoMailService {
       return { sent: false, reason };
     }
   }
+
+  async sendTransactionReceiptEmail(params: {
+    toEmail: string;
+    recipientName?: string;
+    direction: "SENT" | "RECEIVED";
+    title: string;
+    itemDescription: string;
+    amountFormatted: string;
+    counterpartyLabel: string;
+    counterpartyName: string;
+    reference: string;
+    timestamp: Date;
+  }): Promise<{ sent: boolean; reason?: string; id?: string }> {
+    const apiKey = process.env.RESEND_API_KEY;
+    if (!apiKey || !params.toEmail) {
+      return { sent: false, reason: "RESEND_API_KEY or recipient email missing." };
+    }
+
+    const fromAddress =
+      process.env.RESEND_FROM || "Pedxo Pay <victor@pedxo.com>";
+    const isReceived = params.direction === "RECEIVED";
+    const badgeColor = isReceived ? "#15803d" : "#0f172a";
+    const badgeBg = isReceived ? "#f0fdf4" : "#f8fafc";
+    const badgeBorder = isReceived ? "#86efac" : "#cbd5e1";
+    const formattedDate = params.timestamp.toLocaleString("en-US", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short",
+    });
+
+    const escapeHtml = (val: string) =>
+      String(val || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const subject = isReceived
+      ? `Payment Received: ${params.amountFormatted} — ${params.title}`
+      : `Transaction Successful: ${params.amountFormatted} — ${params.title}`;
+
+    try {
+      const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: [params.toEmail],
+          subject,
+          html: `
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <meta charset="utf-8">
+                <style>
+                  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f9fafb; margin: 0; padding: 32px 16px; }
+                  .container { max-width: 520px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; border: 1px solid #e5e7eb; padding: 32px 28px; }
+                  .logo { font-size: 22px; font-weight: 800; color: #080C09; margin-bottom: 20px; }
+                  .logo span { color: #10b981; }
+                  .amount-box { background-color: ${badgeBg}; border: 1.5px solid ${badgeBorder}; border-radius: 16px; padding: 20px; text-align: center; margin: 20px 0; }
+                  .amount { font-size: 28px; font-weight: 800; color: ${badgeColor}; margin: 4px 0; }
+                  .row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #f3f4f6; font-size: 13px; }
+                  .label { color: #6b7280; }
+                  .value { color: #111827; font-weight: 600; text-align: right; max-width: 65%; }
+                  .footer { font-size: 12px; color: #9ca3af; text-align: center; margin-top: 24px; }
+                </style>
+              </head>
+              <body>
+                <div class="container">
+                  <div class="logo">Pedxo<span>Pay</span></div>
+                  <h2 style="margin:0 0 8px 0; font-size:18px; color:#111827;">${isReceived ? "Payment Received" : "Transaction Successful"}</h2>
+                  <p style="margin:0; font-size:13px; color:#4b5563;">Hi ${escapeHtml(params.recipientName || "there")}, here is your transaction receipt.</p>
+                  <div class="amount-box">
+                    <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#6b7280; font-weight:700;">${isReceived ? "Credited to Wallet" : "Debited from Wallet"}</div>
+                    <div class="amount">${isReceived ? "+" : "-"}${escapeHtml(params.amountFormatted)}</div>
+                  </div>
+                  <div class="row"><span class="label">Item / Description</span><span class="value">${escapeHtml(params.itemDescription)}</span></div>
+                  <div class="row"><span class="label">${escapeHtml(params.counterpartyLabel)}</span><span class="value">${escapeHtml(params.counterpartyName)}</span></div>
+                  <div class="row"><span class="label">Reference</span><span class="value" style="font-family:monospace; font-size:12px;">${escapeHtml(params.reference)}</span></div>
+                  <div class="row" style="border-bottom:none;"><span class="label">Date &amp; Time</span><span class="value">${escapeHtml(formattedDate)}</span></div>
+                  <div class="footer">&copy; ${new Date().getFullYear()} Pedxo Pay. All rights reserved.</div>
+                </div>
+              </body>
+            </html>
+          `,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const reason = `Resend API error (${response.status}): ${data?.message || JSON.stringify(data)}`;
+        this.logger.warn(reason);
+        return { sent: false, reason };
+      }
+      return { sent: true, id: data.id };
+    } catch (err: any) {
+      this.logger.warn(`Failed to send receipt email to ${params.toEmail}: ${err?.message || err}`);
+      return { sent: false, reason: err?.message };
+    }
+  }
 }

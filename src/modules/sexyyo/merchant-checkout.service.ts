@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import { DataSource, EntityManager, In } from "typeorm";
@@ -20,6 +21,7 @@ import { CreateCheckoutDto, PayCheckoutDto } from "./checkout.dto";
 import { CheckoutFxService } from "./checkout-fx.service";
 import { SexyyoAuthService } from "./services/sexyyo-auth.service";
 import { SexyyoWalletService } from "./services/sexyyo-wallet.service";
+import { SexyyoMailService } from "./services/sexyyo-mail.service";
 import {
   getWalletCheckoutBaseUrl,
   parseAllowedCheckoutUrl,
@@ -32,6 +34,7 @@ export class MerchantCheckoutService {
     private readonly fx: CheckoutFxService,
     private readonly auth: SexyyoAuthService,
     private readonly wallet: SexyyoWalletService,
+    @Optional() private readonly mailService?: SexyyoMailService,
   ) {}
 
   async create(merchant: Merchant, dto: CreateCheckoutDto) {
@@ -145,7 +148,7 @@ export class MerchantCheckoutService {
         slug: session.merchant_slug,
       });
       const reference = randomUUID();
-      await this.move(
+      const settled = await this.move(
         manager,
         merchant,
         session,
@@ -166,7 +169,18 @@ export class MerchantCheckoutService {
       });
       await manager.save(session);
       await this.enqueue(manager, session, "checkout.paid");
-      return this.view(session);
+      const result = this.view(session);
+      this.sendCheckoutReceipts(
+        user,
+        merchant,
+        session,
+        quote.currency,
+        quote.amount_minor,
+        reference,
+        settled.payerName,
+        settled.receiverName,
+      ).catch(() => {});
+      return result;
     });
   }
 
@@ -325,6 +339,10 @@ export class MerchantCheckoutService {
     debit.balance = (debitOpening - amount) / 100;
     credit.balance = (creditOpening + amount) / 100;
     await manager.save(Account, [debit, credit]);
+    const itemSummary = Array.isArray(session.items) && session.items.length > 0
+      ? session.items.map((it) => `${it.name}${it.quantity > 1 ? ` x${it.quantity}` : ""}`).join(", ")
+      : session.description;
+    const clientName = refund ? credit.account_name : debit.account_name;
     const details = {
       currency,
       status: TransactionStatus.SUCCESSFUL,
@@ -334,8 +352,8 @@ export class MerchantCheckoutService {
       initiator_accountNumber: debit.account_number,
       recipient_name: credit.account_name,
       recipient_accountNumber: credit.account_number,
-      narration: `${refund ? "Refund from" : "Checkout with"} ${merchant.name}`,
-      description: `${session.description.slice(0, 140)} (order ${session.merchant_order_id})`,
+      narration: `${refund ? "Refund" : "Checkout"}: ${session.description} — ${merchant.name} (Client: ${clientName})`.slice(0, 180),
+      description: `${refund ? "Refund for" : "Item:"} ${itemSummary} · Client: ${clientName} · Order: ${session.merchant_order_id}`.slice(0, 240),
     };
     await manager.save(Transactions, [
       {
@@ -354,6 +372,68 @@ export class MerchantCheckoutService {
         closing_balance: credit.balance,
         amount: amount / 100,
       },
+    ]);
+    return {
+      payerName: debit.account_name,
+      receiverName: credit.account_name,
+    };
+  }
+
+  private async sendCheckoutReceipts(
+    payer: User,
+    merchant: Merchant,
+    session: CheckoutSession,
+    currency: Currency,
+    amountMinor: number,
+    reference: string,
+    payerName: string,
+    receiverName: string,
+  ): Promise<void> {
+    if (!this.mailService) return;
+    const amountFormatted = `${(amountMinor / 100).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} ${currency}`;
+    const itemSummary = Array.isArray(session.items) && session.items.length > 0
+      ? session.items.map((it) => `${it.name} (x${it.quantity})`).join(", ")
+      : session.description;
+    const itemDetail = `${session.description} — ${itemSummary}`;
+    const timestamp = session.paid_at || new Date();
+
+    const merchantOwner = await this.database
+      .getRepository(User)
+      .findOne({ where: { id: merchant.owner_id } })
+      .catch(() => null);
+
+    await Promise.allSettled([
+      payer.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: payer.email,
+            recipientName: payerName,
+            direction: "SENT",
+            title: `${merchant.name}: ${session.description}`,
+            itemDescription: itemDetail,
+            amountFormatted,
+            counterpartyLabel: "Paid To",
+            counterpartyName: `${merchant.name} (${receiverName})`,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+      merchantOwner?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: merchantOwner.email,
+            recipientName: receiverName,
+            direction: "RECEIVED",
+            title: `${merchant.name}: ${session.description}`,
+            itemDescription: itemDetail,
+            amountFormatted,
+            counterpartyLabel: "Paid By (Client)",
+            counterpartyName: payerName,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
     ]);
   }
 

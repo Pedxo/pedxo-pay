@@ -3,6 +3,7 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, Repository } from "typeorm";
@@ -25,6 +26,7 @@ import {
   SexyyoWithdrawDto,
 } from "../dto/sexyyo-transaction.dto";
 import { SexyyoAuthService } from "./sexyyo-auth.service";
+import { SexyyoMailService } from "./sexyyo-mail.service";
 import { CheckoutSession, Merchant } from "../checkout.entities";
 import { Beneficiary } from "../entities/beneficiary.entity";
 
@@ -35,7 +37,8 @@ export class SexyyoTransactionService {
     @InjectRepository(Transactions)
     private transactionRepo: Repository<Transactions>,
     private dataSource: DataSource,
-    private authService: SexyyoAuthService
+    private authService: SexyyoAuthService,
+    @Optional() private mailService?: SexyyoMailService
   ) {}
 
   private roundMoney(n: number): number {
@@ -335,6 +338,17 @@ export class SexyyoTransactionService {
       await queryRunner.manager.save(Transactions, [senderDebit, recipientCredit]);
       await queryRunner.commitTransaction();
 
+      this.sendTransferReceipts(
+        userId,
+        recipientAccount.user_id,
+        senderAccount.account_name,
+        recipientAccount.account_name,
+        dto.amount,
+        dto.currency,
+        narration,
+        paymentRef
+      ).catch(() => {});
+
       return {
         success: true,
         message: "Transfer completed successfully.",
@@ -354,6 +368,62 @@ export class SexyyoTransactionService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  private async sendTransferReceipts(
+    senderUserId: number,
+    recipientUserId: number | null | undefined,
+    senderName: string,
+    recipientName: string,
+    amount: number,
+    currency: string,
+    narration: string,
+    reference: string
+  ): Promise<void> {
+    if (!this.mailService) return;
+    const userRepo = this.dataSource.getRepository(User);
+    const [senderUser, recipientUser] = await Promise.all([
+      userRepo.findOne({ where: { id: senderUserId } }).catch(() => null),
+      recipientUserId
+        ? userRepo.findOne({ where: { id: recipientUserId } }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const amountFormatted = `${Number(amount).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} ${currency}`;
+    const timestamp = new Date();
+
+    await Promise.allSettled([
+      senderUser?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: senderUser.email,
+            recipientName: senderName,
+            direction: "SENT",
+            title: narration || "Pedxo Wallet Transfer",
+            itemDescription: narration || `Transfer to ${recipientName}`,
+            amountFormatted,
+            counterpartyLabel: "Recipient",
+            counterpartyName: recipientName,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+      recipientUser?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: recipientUser.email,
+            recipientName: recipientName,
+            direction: "RECEIVED",
+            title: narration || "Pedxo Wallet Transfer",
+            itemDescription: narration || `Transfer from ${senderName}`,
+            amountFormatted,
+            counterpartyLabel: "Sender",
+            counterpartyName: senderName,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+    ]);
   }
 
   async withdraw(userId: number, dto: SexyyoWithdrawDto) {
