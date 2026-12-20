@@ -19,7 +19,9 @@ export function calculateQuotes(
 ): CheckoutQuote[] {
   return WALLET_CURRENCIES.map((currency) => {
     const rate =
-      currency === Currency.GBP || currency === Currency.NGN
+      currency === Currency.GBP ||
+      currency === Currency.EUR ||
+      currency === Currency.NGN
         ? rates[currency]
         : 1;
     const amount = Math.round(usdMinor * rate);

@@ -102,9 +102,12 @@ describe("merchant checkout", () => {
   });
 
   test("locks the quote and rounds to ledger minor units", () => {
-    expect(calculateQuotes(199, { GBP: 0.82, NGN: 1499.81 })).toEqual([
+    expect(
+      calculateQuotes(199, { GBP: 0.82, EUR: 0.92, NGN: 1499.81 }),
+    ).toEqual([
       { currency: Currency.USD, rate: 1, amount_minor: 199 },
       { currency: Currency.GBP, rate: 0.82, amount_minor: 163 },
+      { currency: Currency.EUR, rate: 0.92, amount_minor: 183 },
       { currency: Currency.NGN, rate: 1499.81, amount_minor: 298462 },
       { currency: Currency.USDT, rate: 1, amount_minor: 199 },
       { currency: Currency.USDC, rate: 1, amount_minor: 199 },
