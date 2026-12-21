@@ -346,7 +346,16 @@ export class MerchantCheckoutService {
   }
 
   async refund(merchant: Merchant, id: string) {
-    return this.database.transaction(async (manager) => {
+    let refundContext: {
+      session: CheckoutSession;
+      payerId: number;
+      currency: Currency;
+      amountMinor: number;
+      refundRef: string;
+      splitHostUser: User | null;
+    } | null = null;
+
+    const result = await this.database.transaction(async (manager) => {
       const session = await this.lock(manager, id, merchant.slug);
       if (session.status === "refunded") return this.view(session);
       if (
@@ -371,6 +380,7 @@ export class MerchantCheckoutService {
         }
       }
 
+      const refundRef = randomUUID();
       if (splitHostUser) {
         await this.refundSplit(
           manager,
@@ -381,7 +391,7 @@ export class MerchantCheckoutService {
           session.payer_id,
           session.paid_currency,
           session.paid_amount_minor,
-          randomUUID(),
+          refundRef,
         );
       } else {
         await this.move(
@@ -392,15 +402,37 @@ export class MerchantCheckoutService {
           session.payer_id,
           session.paid_currency,
           session.paid_amount_minor,
-          randomUUID(),
+          refundRef,
           true,
         );
       }
       session.status = "refunded";
       await manager.save(session);
       await this.enqueue(manager, session, "checkout.refunded");
+      refundContext = {
+        session,
+        payerId: session.payer_id,
+        currency: session.paid_currency,
+        amountMinor: session.paid_amount_minor,
+        refundRef,
+        splitHostUser,
+      };
       return this.view(session);
     });
+
+    if (refundContext) {
+      this.sendRefundReceipts(
+        merchant,
+        refundContext.session,
+        refundContext.payerId,
+        refundContext.currency,
+        refundContext.amountMinor,
+        refundContext.refundRef,
+        refundContext.splitHostUser,
+      ).catch(() => {});
+    }
+
+    return result;
   }
 
   async expire(id: string) {
@@ -1012,6 +1044,96 @@ export class MerchantCheckoutService {
             counterpartyLabel: "Paid By (Client)",
             counterpartyName: payerName,
             reference: splitHost ? `${reference}-fee` : reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+    ]);
+  }
+
+  private async sendRefundReceipts(
+    merchant: Merchant,
+    session: CheckoutSession,
+    payerId: number,
+    currency: Currency,
+    amountMinor: number,
+    reference: string,
+    splitHostUser: User | null,
+  ): Promise<void> {
+    if (!this.mailService) return;
+    const fmt = (minor: number) =>
+      `${(minor / 100).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} ${currency}`;
+    const amountFormatted = fmt(amountMinor);
+    const timestamp = new Date();
+    const userRepo = this.database.getRepository(User);
+    const [payer, merchantOwner] = await Promise.all([
+      userRepo.findOne({ where: { id: payerId } }).catch(() => null),
+      userRepo.findOne({ where: { id: merchant.owner_id } }).catch(() => null),
+    ]);
+    const payerName = payer
+      ? [payer.first_name, payer.last_name].filter(Boolean).join(" ").trim() ||
+        payer.email
+      : "Customer";
+    const ownerName = merchantOwner
+      ? [merchantOwner.first_name, merchantOwner.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || merchant.name
+      : merchant.name;
+    const hostName = splitHostUser
+      ? [splitHostUser.first_name, splitHostUser.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || splitHostUser.email
+      : null;
+
+    await Promise.allSettled([
+      payer?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: payer.email,
+            recipientName: payerName,
+            direction: "RECEIVED",
+            statusLabel: "Refund Successful",
+            title: `Refund: ${session.description}`,
+            itemDescription: `Refund for ${session.description}`,
+            amountFormatted,
+            counterpartyLabel: "Refunded By",
+            counterpartyName: hostName
+              ? `${merchant.name} · Host: ${hostName}`
+              : merchant.name,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+      splitHostUser?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: splitHostUser.email,
+            recipientName: hostName || splitHostUser.email,
+            direction: "SENT",
+            statusLabel: "Refund Processed",
+            title: `Refund Issued: ${session.description}`,
+            itemDescription: `Booking refund debited for ${session.description}`,
+            amountFormatted,
+            counterpartyLabel: "Refunded To",
+            counterpartyName: payerName,
+            reference: `${reference}-host`,
+            timestamp,
+          })
+        : Promise.resolve(),
+      merchantOwner?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: merchantOwner.email,
+            recipientName: ownerName,
+            direction: "SENT",
+            statusLabel: "Refund Processed",
+            title: `Refund Issued: ${session.description}`,
+            itemDescription: `Checkout refund processed for ${session.description}`,
+            amountFormatted,
+            counterpartyLabel: "Refunded To",
+            counterpartyName: payerName,
+            reference: `${reference}-merchant`,
             timestamp,
           })
         : Promise.resolve(),
