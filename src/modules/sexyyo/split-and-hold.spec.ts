@@ -293,6 +293,10 @@ describe("MerchantCheckoutService 85/15 split, refund & withdrawal hold", () => 
       };
       const dataSource = {
         createQueryRunner: jest.fn().mockReturnValue(queryRunner),
+        getRepository: jest.fn().mockReturnValue({
+          existsBy: jest.fn().mockResolvedValue(false),
+          findOne: jest.fn().mockResolvedValue(null),
+        }),
       };
       const authService = { verifyPin: jest.fn().mockResolvedValue(true) };
       return new SexyyoTransactionService(
@@ -339,5 +343,98 @@ describe("MerchantCheckoutService 85/15 split, refund & withdrawal hold", () => 
       destination_account: "1234567890",
     } as any);
     expect(res2.success).toBe(true);
+  });
+
+  it("blocks P2P transfer of locked listing payouts while allowing transfer of deposited/transferred funds", async () => {
+    const senderAccount = {
+      id: 12,
+      user_id: 3,
+      account_number: "2000000003",
+      account_name: "Club Host",
+      currency: Currency.USD,
+      type: AccountTypes.SAVING,
+      balance: 185, // $100 deposited/transferred + $85 locked from listing
+      is_restricted: false,
+    };
+    const recipientAccount = {
+      id: 22,
+      user_id: 4,
+      account_number: "2000000004",
+      account_name: "Friend Wallet",
+      currency: Currency.USD,
+      type: AccountTypes.SAVING,
+      balance: 0,
+      is_restricted: false,
+    };
+    const activeHold = {
+      id: 1,
+      user_id: 3,
+      currency: Currency.USD,
+      amount: 85,
+      release_at: new Date(Date.now() + 7 * 86_400_000),
+      released: false,
+    };
+
+    const makeTransferService = () => {
+      const senderCopy = { ...senderAccount };
+      const recipientCopy = { ...recipientAccount };
+      const queryRunner = {
+        connect: jest.fn(),
+        startTransaction: jest.fn(),
+        commitTransaction: jest.fn(),
+        rollbackTransaction: jest.fn(),
+        release: jest.fn(),
+        manager: {
+          findOne: jest.fn().mockImplementation(async (_entity, opts: any) => {
+            if (opts?.where?.user_id === 3) return senderCopy;
+            if (opts?.where?.id === 22) return recipientCopy;
+            if (opts?.where?.id === 4) return { id: 4, is_restricted: false };
+            return null;
+          }),
+          find: jest.fn().mockResolvedValue([activeHold]),
+          save: jest.fn(async (_e, v) => v),
+          create: jest.fn((_e, v) => v),
+        },
+      };
+      const accountRepo = {
+        findOne: jest.fn().mockResolvedValue(recipientCopy),
+      };
+      const dataSource = {
+        createQueryRunner: jest.fn().mockReturnValue(queryRunner),
+        getRepository: jest.fn().mockReturnValue({
+          existsBy: jest.fn().mockResolvedValue(false),
+          findOne: jest.fn().mockResolvedValue(null),
+        }),
+      };
+      const authService = { verifyPin: jest.fn().mockResolvedValue(true) };
+      return new SexyyoTransactionService(
+        accountRepo as any,
+        {} as any,
+        dataSource as any,
+        authService as any,
+      );
+    };
+
+    // Attempting to transfer $150 dips into the $85 locked listing payout -> blocked
+    const svc1 = makeTransferService();
+    await expect(
+      svc1.transfer(3, {
+        recipient_account_number: "2000000004",
+        amount: 150,
+        currency: Currency.USD,
+        pin: "135790",
+      } as any),
+    ).rejects.toThrow("locked from listing payouts");
+
+    // Transferring $100 (non-listing deposited/transferred funds) succeeds
+    const svc2 = makeTransferService();
+    const res = await svc2.transfer(3, {
+      recipient_account_number: "2000000004",
+      amount: 100,
+      currency: Currency.USD,
+      pin: "135790",
+    } as any);
+    expect(res.success).toBe(true);
+    expect(res.new_balance).toBe(85);
   });
 });

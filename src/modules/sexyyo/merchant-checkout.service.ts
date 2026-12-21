@@ -7,7 +7,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
-import { DataSource, EntityManager, In } from "typeorm";
+import { DataSource, EntityManager, In, MoreThan } from "typeorm";
 import { Account } from "../account/entities/account.entity";
 import { User } from "../account/entities/user.entity";
 import { AccountTypes, Currency } from "../account/dto/account.dto";
@@ -454,6 +454,30 @@ export class MerchantCheckoutService {
         requiredAmount: amount / 100,
         currency,
       });
+    if (!refund) {
+      const { lockedMinor, nextReleaseAt } = await this.getActiveLockedMinor(
+        manager,
+        sender,
+        currency,
+      );
+      const spendableMinor = Math.max(0, debitOpening - lockedMinor);
+      if (spendableMinor < amount) {
+        const nextRelease = nextReleaseAt
+          ? nextReleaseAt.toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })
+          : "the next payout window";
+        throw new BadRequestException({
+          message: `${currency} ${(lockedMinor / 100).toFixed(2)} of your balance is locked from listing payouts until ${nextRelease}. Available to spend: ${currency} ${(spendableMinor / 100).toFixed(2)}.`,
+          error: "FUNDS_LOCKED_FOR_PAYOUT",
+          currentBalance: spendableMinor / 100,
+          requiredAmount: amount / 100,
+          currency,
+        });
+      }
+    }
     if (creditOpening + amount > 9_999_999_999)
       throw new ConflictException("Wallet balance limit exceeded.");
     debit.balance = (debitOpening - amount) / 100;
@@ -578,6 +602,28 @@ export class MerchantCheckoutService {
         message: "Insufficient wallet balance.",
         error: "INSUFFICIENT_FUNDS",
         currentBalance: debitOpening / 100,
+        requiredAmount: amount / 100,
+        currency,
+      });
+    }
+    const { lockedMinor, nextReleaseAt } = await this.getActiveLockedMinor(
+      manager,
+      sender,
+      currency,
+    );
+    const spendableMinor = Math.max(0, debitOpening - lockedMinor);
+    if (spendableMinor < amount) {
+      const nextRelease = nextReleaseAt
+        ? nextReleaseAt.toLocaleDateString("en-US", {
+            month: "short",
+            day: "numeric",
+            year: "numeric",
+          })
+        : "the next payout window";
+      throw new BadRequestException({
+        message: `${currency} ${(lockedMinor / 100).toFixed(2)} of your balance is locked from listing payouts until ${nextRelease}. Available to spend: ${currency} ${(spendableMinor / 100).toFixed(2)}.`,
+        error: "FUNDS_LOCKED_FOR_PAYOUT",
+        currentBalance: spendableMinor / 100,
         requiredAmount: amount / 100,
         currency,
       });
@@ -927,6 +973,40 @@ export class MerchantCheckoutService {
           })
         : Promise.resolve(),
     ]);
+  }
+
+  private async getActiveLockedMinor(
+    manager: EntityManager,
+    userId: number,
+    currency: Currency,
+  ): Promise<{ lockedMinor: number; nextReleaseAt: Date | null }> {
+    if (typeof manager.getRepository !== "function") {
+      return { lockedMinor: 0, nextReleaseAt: null };
+    }
+    try {
+      const holds = await manager.getRepository(WalletSettlementHold).find({
+        where: {
+          user_id: userId,
+          currency,
+          released: false,
+          release_at: MoreThan(new Date()),
+        },
+        order: { release_at: "ASC" },
+      });
+      if (!Array.isArray(holds) || holds.length === 0) {
+        return { lockedMinor: 0, nextReleaseAt: null };
+      }
+      const lockedMinor = holds.reduce(
+        (sum, h) => sum + Math.round(Number(h.amount || 0) * 100),
+        0,
+      );
+      return {
+        lockedMinor,
+        nextReleaseAt: holds[0]?.release_at ? new Date(holds[0].release_at) : null,
+      };
+    } catch {
+      return { lockedMinor: 0, nextReleaseAt: null };
+    }
   }
 
   private async enqueue(

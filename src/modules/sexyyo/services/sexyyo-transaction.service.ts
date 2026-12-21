@@ -286,6 +286,39 @@ export class SexyyoTransactionService {
         );
       }
 
+      if (typeof queryRunner.manager.find === "function") {
+        const activeHolds = await queryRunner.manager.find(WalletSettlementHold, {
+          where: {
+            user_id: userId,
+            currency: dto.currency,
+            released: false,
+            release_at: MoreThan(new Date()),
+          },
+          order: { release_at: "ASC" },
+        });
+        if (Array.isArray(activeHolds) && activeHolds.length > 0) {
+          const lockedBalance = this.roundMoney(
+            activeHolds.reduce((sum, h) => sum + parseFloat(h.amount?.toString() || "0"), 0)
+          );
+          const transferableBalance = Math.max(
+            0,
+            this.roundMoney(currentBalance - lockedBalance)
+          );
+          if (dto.amount > transferableBalance) {
+            const nextRelease = activeHolds[0]?.release_at
+              ? new Date(activeHolds[0].release_at).toLocaleDateString("en-US", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })
+              : "the next payout window";
+            throw new BadRequestException(
+              `${dto.currency} ${lockedBalance.toFixed(2)} of your wallet balance is locked from listing payouts until ${nextRelease}. Available to transfer now: ${dto.currency} ${transferableBalance.toFixed(2)}.`
+            );
+          }
+        }
+      }
+
       const senderOpening = currentBalance;
       const senderClosing = this.roundMoney(senderOpening - Math.abs(dto.amount));
       senderAccount.balance = senderClosing;
