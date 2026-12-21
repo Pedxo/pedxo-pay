@@ -1,12 +1,5 @@
-import { IsEnum, IsIn, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString, IsUUID, Length, MaxLength, Min } from "class-validator";
+import { IsEnum, IsNotEmpty, IsNumber, IsOptional, IsPositive, IsString, Length, MaxLength } from "class-validator";
 import { Currency } from "src/modules/account/dto/account.dto";
-
-export const FX_CURRENCIES = [
-  Currency.USD,
-  Currency.NGN,
-  Currency.GBP,
-  Currency.EUR,
-] as const;
 
 export class SexyyoCheckoutDto {
   @IsNumber()
@@ -104,29 +97,4 @@ export class CreateBeneficiaryDto {
   @IsString()
   @MaxLength(80)
   nickname?: string;
-}
-
-export class CreateFxQuoteDto {
-  @IsIn(FX_CURRENCIES, {
-    message: "Source currency must be one of: USD, NGN, GBP, EUR",
-  })
-  from_currency: Currency;
-
-  @IsIn(FX_CURRENCIES, {
-    message: "Target currency must be one of: USD, NGN, GBP, EUR",
-  })
-  to_currency: Currency;
-
-  @IsNumber()
-  @Min(0.01, { message: "Conversion amount must be at least 0.01." })
-  amount: number;
-}
-
-export class ExecuteFxConversionDto {
-  @IsUUID()
-  quote_id: string;
-
-  @IsNotEmpty({ message: "Transaction PIN is required." })
-  @Length(4, 6, { message: "PIN must be between 4 and 6 digits." })
-  pin: string;
 }

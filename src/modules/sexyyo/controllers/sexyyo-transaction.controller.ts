@@ -15,8 +15,6 @@ import {
 import { SexyyoTransactionService } from "../services/sexyyo-transaction.service";
 import {
   CreateBeneficiaryDto,
-  CreateFxQuoteDto,
-  ExecuteFxConversionDto,
   SexyyoDepositDto,
   SexyyoTransferDto,
   SexyyoWithdrawDto,
@@ -114,31 +112,5 @@ export class SexyyoTransactionController {
   async depositTopUp(@Body() dto: SexyyoDepositDto) {
     // Protected admin/operator endpoint to credit user wallets
     return this.transactionService.depositTopUp(dto);
-  }
-
-  @Get("fx/rates")
-  @UseGuards(SexyyoJwtGuard)
-  async getFxRates() {
-    return this.transactionService.getFxRates();
-  }
-
-  @Post("fx/quote")
-  @UseGuards(SexyyoJwtGuard)
-  @HttpCode(HttpStatus.OK)
-  async createFxQuote(
-    @CurrentUser() user: User,
-    @Body() dto: CreateFxQuoteDto
-  ) {
-    return this.transactionService.createFxQuote(user.id, dto);
-  }
-
-  @Post("fx/convert")
-  @UseGuards(SexyyoJwtGuard)
-  @HttpCode(HttpStatus.OK)
-  async executeFxConversion(
-    @CurrentUser() user: User,
-    @Body() dto: ExecuteFxConversionDto
-  ) {
-    return this.transactionService.executeFxConversion(user.id, dto);
   }
 }

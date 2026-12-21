@@ -18,11 +18,7 @@ import { createHash } from "node:crypto";
 import { Request } from "express";
 import { DataSource } from "typeorm";
 import { User } from "../account/entities/user.entity";
-import {
-  CreateCheckoutDto,
-  PayCheckoutDto,
-  VerifyRecipientCredentialsDto,
-} from "./checkout.dto";
+import { CreateCheckoutDto, PayCheckoutDto } from "./checkout.dto";
 import { Merchant } from "./checkout.entities";
 import { CurrentUser } from "./guards/current-user.decorator";
 import { SexyyoJwtGuard } from "./guards/sexyyo-jwt.guard";
@@ -65,12 +61,6 @@ export class MerchantCheckoutController {
     return this.checkout.verifyRecipient(email);
   }
 
-  @Post("verify-recipient")
-  @HttpCode(200)
-  verifyRecipientCredentials(@Body() dto: VerifyRecipientCredentialsDto) {
-    return this.checkout.verifyRecipientCredentials(dto.email, dto.password);
-  }
-
   @Get(":id")
   get(@Req() request: MerchantRequest, @Param("id", ParseUUIDPipe) id: string) {
     return this.checkout.get(request.merchant, id);
@@ -103,12 +93,6 @@ export class PayerCheckoutController {
   @Get("verify-recipient")
   verifyRecipient(@Query("email") email: string) {
     return this.checkout.verifyRecipient(email);
-  }
-
-  @Post("verify-recipient")
-  @HttpCode(200)
-  verifyRecipientCredentials(@Body() dto: VerifyRecipientCredentialsDto) {
-    return this.checkout.verifyRecipientCredentials(dto.email, dto.password);
   }
 
   @Get(":id")

@@ -18,7 +18,6 @@ import {
   SexyyoLoginDto,
   SexyyoRegisterDto,
   SexyyoSetPinDto,
-  SexyyoUpdateProfileDto,
 } from "../dto/sexyyo-auth.dto";
 
 import { SexyyoMailService } from "./sexyyo-mail.service";
@@ -171,7 +170,17 @@ export class SexyyoAuthService {
             token,
             email_sent: true,
             otp_message: "Verified automatically via your Pedxo.com account.",
-            user: this.serializeUser(userWithAccounts),
+            user: {
+              id: userWithAccounts.id,
+              email: userWithAccounts.email,
+              first_name: userWithAccounts.first_name,
+              last_name: userWithAccounts.last_name,
+              has_pin: !!userWithAccounts.transaction_pin,
+              email_verified: true,
+              is_restricted: !!userWithAccounts.is_restricted,
+              restriction_reason: userWithAccounts.restriction_reason || null,
+              created_at: userWithAccounts.created_at,
+            },
             accounts: this.walletAccounts(userWithAccounts.accounts),
           };
         }
@@ -249,27 +258,18 @@ export class SexyyoAuthService {
       token,
       email_sent: mailResult.sent,
       otp_message: mailResult.sent ? "Verification code sent to your email." : mailResult.reason,
-      user: this.serializeUser(userWithAccounts),
+      user: {
+        id: userWithAccounts.id,
+        email: userWithAccounts.email,
+        first_name: userWithAccounts.first_name,
+        last_name: userWithAccounts.last_name,
+        has_pin: !!userWithAccounts.transaction_pin,
+        email_verified: !!userWithAccounts.email_verified,
+        is_restricted: !!userWithAccounts.is_restricted,
+        restriction_reason: userWithAccounts.restriction_reason || null,
+        created_at: userWithAccounts.created_at,
+      },
       accounts: this.walletAccounts(userWithAccounts.accounts),
-    };
-  }
-
-  private serializeUser(u: User) {
-    return {
-      id: u.id,
-      email: u.email,
-      first_name: u.first_name,
-      last_name: u.last_name,
-      phone_number: u.phone_number || null,
-      date_of_birth: u.date_of_birth || null,
-      residential_address: u.residential_address || null,
-      country_of_residence: u.country_of_residence || null,
-      kyc_completed: !!u.kyc_completed,
-      has_pin: !!u.transaction_pin,
-      email_verified: !!u.email_verified,
-      is_restricted: !!u.is_restricted,
-      restriction_reason: u.restriction_reason || null,
-      created_at: u.created_at,
     };
   }
 
@@ -387,117 +387,19 @@ export class SexyyoAuthService {
     return {
       message: "Logged in successfully.",
       token,
-      user: this.serializeUser(freshUser),
+      user: {
+        id: freshUser.id,
+        email: freshUser.email,
+        first_name: freshUser.first_name,
+        last_name: freshUser.last_name,
+        has_pin: !!freshUser.transaction_pin,
+        email_verified: !!freshUser.email_verified,
+        is_restricted: !!freshUser.is_restricted,
+        restriction_reason: freshUser.restriction_reason || null,
+        created_at: freshUser.created_at,
+      },
       accounts: this.walletAccounts(freshUser.accounts),
     };
-  }
-
-  async verifyUserCredentials(email: string, password: string): Promise<User> {
-    const cleanEmail = String(email || "").toLowerCase().trim();
-    const rawPassword = String(password || "");
-    if (!cleanEmail || !rawPassword) {
-      throw new UnauthorizedException("Invalid Pedxo Pay email or password.");
-    }
-
-    const now = Date.now();
-    const attempt = this.loginAttemptsMap.get(cleanEmail);
-    if (attempt && attempt.lockedUntil > now) {
-      throw new UnauthorizedException(
-        "Too many failed attempts. Account temporarily locked for 5 minutes."
-      );
-    }
-
-    let user = await this.userRepo.findOne({
-      where: { email: cleanEmail },
-      relations: ["accounts"],
-    });
-
-    let isPasswordValid =
-      user && user.password
-        ? await bcrypt.compare(rawPassword, user.password)
-        : false;
-
-    if (!isPasswordValid) {
-      const pedxoMain = await this.verifyWithPedxoMain(cleanEmail, rawPassword);
-      if (pedxoMain.status === "verified") {
-        if (user?.is_restricted) {
-          throw new ForbiddenException(
-            user.restriction_reason ||
-              "Your account has been restricted. Please contact support."
-          );
-        }
-        const hashedPassword = await bcrypt.hash(rawPassword, 10);
-        if (!user) {
-          user = await this.userRepo.save(
-            this.userRepo.create({
-              email: cleanEmail,
-              password: hashedPassword,
-              first_name: pedxoMain.firstName || cleanEmail.split("@")[0],
-              last_name: pedxoMain.lastName || "",
-              email_verified: true,
-            })
-          );
-        } else {
-          const nextFirstName =
-            user.first_name || pedxoMain.firstName || cleanEmail.split("@")[0];
-          const nextLastName = user.last_name || pedxoMain.lastName || "";
-          await this.userRepo.update(user.id, {
-            password: hashedPassword,
-            email_verified: true,
-            first_name: nextFirstName,
-            last_name: nextLastName,
-          });
-          user.password = hashedPassword;
-          user.email_verified = true;
-          user.first_name = nextFirstName;
-          user.last_name = nextLastName;
-        }
-        isPasswordValid = true;
-      } else if (pedxoMain.status === "unverified") {
-        throw new BadRequestException(
-          "Please verify your Pedxo.com email address first, then try again."
-        );
-      }
-    }
-
-    if (!user || !user.password || !isPasswordValid) {
-      const windowExpired = !attempt || now - attempt.windowStart > 15 * 60 * 1000;
-      const nextCount = windowExpired ? 1 : attempt.count + 1;
-      const windowStart = windowExpired ? now : attempt.windowStart;
-      if (nextCount >= 5) {
-        this.loginAttemptsMap.set(cleanEmail, {
-          count: nextCount,
-          lockedUntil: now + 5 * 60 * 1000,
-          windowStart,
-        });
-        throw new UnauthorizedException(
-          "Too many failed attempts. Account temporarily locked for 5 minutes."
-        );
-      }
-      this.loginAttemptsMap.set(cleanEmail, {
-        count: nextCount,
-        lockedUntil: 0,
-        windowStart,
-      });
-      throw new UnauthorizedException("Invalid Pedxo Pay email or password.");
-    }
-
-    this.loginAttemptsMap.delete(cleanEmail);
-
-    if (user.is_restricted) {
-      throw new ForbiddenException(
-        user.restriction_reason ||
-          "Your account has been restricted. Please contact support."
-      );
-    }
-    if (!user.email_verified) {
-      throw new BadRequestException(
-        "Please verify your Pedxo Pay email address before linking."
-      );
-    }
-
-    await this.ensureUserWallets(user);
-    return user;
   }
 
   async getMe(userId: number) {
@@ -516,72 +418,18 @@ export class SexyyoAuthService {
     });
 
     return {
-      user: this.serializeUser(refreshed),
+      user: {
+        id: refreshed.id,
+        email: refreshed.email,
+        first_name: refreshed.first_name,
+        last_name: refreshed.last_name,
+        has_pin: !!refreshed.transaction_pin,
+        email_verified: !!refreshed.email_verified,
+        is_restricted: !!refreshed.is_restricted,
+        restriction_reason: refreshed.restriction_reason || null,
+        created_at: refreshed.created_at,
+      },
       accounts: this.walletAccounts(refreshed.accounts),
-    };
-  }
-
-  async updateProfile(userId: number, dto: SexyyoUpdateProfileDto) {
-    const user = await this.userRepo.findOne({ where: { id: userId } });
-    if (!user) throw new UnauthorizedException("User not found.");
-
-    const firstName =
-      dto.first_name !== undefined ? dto.first_name.trim() : user.first_name;
-    const lastName =
-      dto.last_name !== undefined ? dto.last_name.trim() : user.last_name;
-    const phoneNumber =
-      dto.phone_number !== undefined
-        ? dto.phone_number.trim() || null
-        : user.phone_number;
-    const residentialAddress =
-      dto.residential_address !== undefined
-        ? dto.residential_address.trim() || null
-        : user.residential_address;
-    const countryOfResidence =
-      dto.country_of_residence !== undefined
-        ? dto.country_of_residence.trim() || null
-        : user.country_of_residence;
-
-    let dateOfBirth = user.date_of_birth;
-    if (dto.date_of_birth !== undefined) {
-      const cleanDob = dto.date_of_birth.trim();
-      if (!cleanDob) {
-        dateOfBirth = null;
-      } else {
-        const parsed = new Date(`${cleanDob}T00:00:00.000Z`);
-        const [y, m, d] = cleanDob.split("-").map(Number);
-        if (
-          Number.isNaN(parsed.getTime()) ||
-          parsed.getUTCFullYear() !== y ||
-          parsed.getUTCMonth() + 1 !== m ||
-          parsed.getUTCDate() !== d ||
-          y < 1900 ||
-          parsed.getTime() > Date.now()
-        ) {
-          throw new BadRequestException("Please enter a valid date of birth.");
-        }
-        dateOfBirth = cleanDob;
-      }
-    }
-
-    const kycCompleted = Boolean(
-      phoneNumber && dateOfBirth && residentialAddress && countryOfResidence
-    );
-
-    await this.userRepo.update(userId, {
-      first_name: firstName,
-      last_name: lastName,
-      phone_number: phoneNumber,
-      date_of_birth: dateOfBirth,
-      residential_address: residentialAddress,
-      country_of_residence: countryOfResidence,
-      kyc_completed: kycCompleted,
-    });
-
-    const updated = await this.userRepo.findOne({ where: { id: userId } });
-    return {
-      message: "Profile updated successfully.",
-      user: this.serializeUser(updated),
     };
   }
 

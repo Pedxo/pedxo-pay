@@ -264,6 +264,11 @@ export class SexyyoDeveloperService {
     }));
   }
 
+  async refundSession(userId: number, slug: string, sessionId: string) {
+    const merchant = await this.requireOwnedMerchant(userId, slug);
+    return this.checkoutService.refund(merchant, sessionId);
+  }
+
   async listWebhooks(userId: number, slug: string) {
     await this.requireOwnedMerchant(userId, slug);
     const events = await this.dataSource

@@ -80,35 +80,6 @@ export class MerchantCheckoutService {
     };
   }
 
-  async verifyRecipientCredentials(email: string, password: string) {
-    const user = await this.auth.verifyUserCredentials(email, password);
-    const fullName =
-      `${user.first_name || ""} ${user.last_name || ""}`.trim() || user.email;
-    try {
-      const accountRepo = this.database.getRepository(Account);
-      const existingWallets = await accountRepo.find({
-        where: { user_id: user.id, type: AccountTypes.SAVING },
-      });
-      const existingCurrencies = new Set(existingWallets.map((w) => w.currency));
-      for (const currency of USER_WALLET_CURRENCIES) {
-        if (!existingCurrencies.has(currency)) {
-          await createSavingWalletWithUniqueNumber(accountRepo, {
-            user_id: user.id,
-            account_name: fullName,
-            currency,
-          });
-        }
-      }
-    } catch {
-      // Non-fatal in minimal test mocks without Account repo
-    }
-    return {
-      verified: true,
-      email: user.email,
-      name: fullName,
-    };
-  }
-
   async create(merchant: Merchant, dto: CreateCheckoutDto) {
     const repository = this.database.getRepository(CheckoutSession);
     const order = {

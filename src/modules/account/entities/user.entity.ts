@@ -34,21 +34,6 @@ export class User {
   @Column({ nullable: true })
   last_name: string;
 
-  @Column({ type: "varchar", length: 32, nullable: true })
-  phone_number: string | null;
-
-  @Column({ type: "varchar", length: 20, nullable: true })
-  date_of_birth: string | null;
-
-  @Column({ type: "varchar", length: 255, nullable: true })
-  residential_address: string | null;
-
-  @Column({ type: "varchar", length: 100, nullable: true })
-  country_of_residence: string | null;
-
-  @Column({ default: false })
-  kyc_completed: boolean;
-
   @Column({ default: false })
   email_verified: boolean;
 

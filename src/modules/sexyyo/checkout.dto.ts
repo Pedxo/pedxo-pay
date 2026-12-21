@@ -88,12 +88,3 @@ export class PayCheckoutDto {
   @Matches(/^\d{4,6}$/)
   pin: string;
 }
-
-export class VerifyRecipientCredentialsDto {
-  @IsEmail({}, { message: "Please provide a valid Pedxo Pay email address." })
-  email: string;
-
-  @IsString()
-  @Length(1, 256, { message: "Pedxo Pay password is required." })
-  password: string;
-}

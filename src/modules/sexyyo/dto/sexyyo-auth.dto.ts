@@ -1,4 +1,4 @@
-import { IsEmail, IsNotEmpty, IsOptional, IsString, Length, Matches, MaxLength, MinLength } from "class-validator";
+import { IsEmail, IsNotEmpty, IsOptional, Length, Matches, MinLength } from "class-validator";
 
 export class SexyyoRegisterDto {
   @IsEmail({}, { message: "Please provide a valid email address." })
@@ -64,38 +64,4 @@ export class SexyyoResetPasswordDto {
   @IsNotEmpty()
   @MinLength(8, { message: "Password must be at least 8 characters long." })
   new_password: string;
-}
-
-export class SexyyoUpdateProfileDto {
-  @IsOptional()
-  @IsString()
-  @MaxLength(60)
-  first_name?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(60)
-  last_name?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(32)
-  phone_number?: string;
-
-  @IsOptional()
-  @IsString()
-  @Matches(/^$|^\d{4}-\d{2}-\d{2}$/, {
-    message: "Date of birth must be in YYYY-MM-DD format.",
-  })
-  date_of_birth?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  residential_address?: string;
-
-  @IsOptional()
-  @IsString()
-  @MaxLength(100)
-  country_of_residence?: string;
 }
