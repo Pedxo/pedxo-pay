@@ -9,6 +9,7 @@ import {
   Param,
   ParseUUIDPipe,
   Post,
+  Query,
   Req,
   UnauthorizedException,
   UseGuards,
@@ -55,6 +56,11 @@ export class MerchantCheckoutController {
     return this.checkout.create(request.merchant, dto);
   }
 
+  @Get("verify-recipient")
+  verifyRecipient(@Query("email") email: string) {
+    return this.checkout.verifyRecipient(email);
+  }
+
   @Get(":id")
   get(@Req() request: MerchantRequest, @Param("id", ParseUUIDPipe) id: string) {
     return this.checkout.get(request.merchant, id);
@@ -83,6 +89,11 @@ export class MerchantCheckoutController {
 @UseGuards(SexyyoJwtGuard)
 export class PayerCheckoutController {
   constructor(private readonly checkout: MerchantCheckoutService) {}
+
+  @Get("verify-recipient")
+  verifyRecipient(@Query("email") email: string) {
+    return this.checkout.verifyRecipient(email);
+  }
 
   @Get(":id")
   get(@CurrentUser() user: User, @Param("id", ParseUUIDPipe) id: string) {

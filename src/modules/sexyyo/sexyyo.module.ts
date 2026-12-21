@@ -7,14 +7,17 @@ import { Account } from "../account/entities/account.entity";
 import { Transactions } from "../transactions/entities/transaction.entity";
 import { AdminUser } from "./entities/admin-user.entity";
 import { Beneficiary } from "./entities/beneficiary.entity";
+import { WalletSettlementHold } from "./entities/settlement-hold.entity";
 import { SexyyoAuthController } from "./controllers/sexyyo-auth.controller";
 import { SexyyoWalletController } from "./controllers/sexyyo-wallet.controller";
 import { SexyyoTransactionController } from "./controllers/sexyyo-transaction.controller";
 import { SexyyoAdminController } from "./controllers/sexyyo-admin.controller";
+import { SexyyoDeveloperController } from "./controllers/sexyyo-developer.controller";
 import { SexyyoAuthService } from "./services/sexyyo-auth.service";
 import { SexyyoWalletService } from "./services/sexyyo-wallet.service";
 import { SexyyoTransactionService } from "./services/sexyyo-transaction.service";
 import { SexyyoAdminService } from "./services/sexyyo-admin.service";
+import { SexyyoDeveloperService } from "./services/sexyyo-developer.service";
 import { SexyyoJwtGuard } from "./guards/sexyyo-jwt.guard";
 import { AdminJwtGuard } from "./guards/admin-jwt.guard";
 
@@ -27,7 +30,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser, Beneficiary, Merchant, CheckoutSession, CheckoutEvent]),
+    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser, Beneficiary, WalletSettlementHold, Merchant, CheckoutSession, CheckoutEvent]),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {
@@ -48,6 +51,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoWalletController,
     SexyyoTransactionController,
     SexyyoAdminController,
+    SexyyoDeveloperController,
     MerchantCheckoutController,
     PayerCheckoutController,
   ],
@@ -60,6 +64,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoWalletService,
     SexyyoTransactionService,
     SexyyoAdminService,
+    SexyyoDeveloperService,
     SexyyoMailService,
     SexyyoJwtGuard,
     AdminJwtGuard,

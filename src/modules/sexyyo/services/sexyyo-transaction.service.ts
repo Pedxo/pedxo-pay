@@ -3,9 +3,10 @@ import {
   ForbiddenException,
   Injectable,
   NotFoundException,
+  Optional,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { DataSource, In, Repository } from "typeorm";
+import { DataSource, In, MoreThan, Repository } from "typeorm";
 import { Account } from "src/modules/account/entities/account.entity";
 import { Transactions } from "src/modules/transactions/entities/transaction.entity";
 import {
@@ -25,8 +26,10 @@ import {
   SexyyoWithdrawDto,
 } from "../dto/sexyyo-transaction.dto";
 import { SexyyoAuthService } from "./sexyyo-auth.service";
+import { SexyyoMailService } from "./sexyyo-mail.service";
 import { CheckoutSession, Merchant } from "../checkout.entities";
 import { Beneficiary } from "../entities/beneficiary.entity";
+import { WalletSettlementHold } from "../entities/settlement-hold.entity";
 
 @Injectable()
 export class SexyyoTransactionService {
@@ -35,7 +38,8 @@ export class SexyyoTransactionService {
     @InjectRepository(Transactions)
     private transactionRepo: Repository<Transactions>,
     private dataSource: DataSource,
-    private authService: SexyyoAuthService
+    private authService: SexyyoAuthService,
+    @Optional() private mailService?: SexyyoMailService
   ) {}
 
   private roundMoney(n: number): number {
@@ -282,6 +286,39 @@ export class SexyyoTransactionService {
         );
       }
 
+      if (typeof queryRunner.manager.find === "function") {
+        const activeHolds = await queryRunner.manager.find(WalletSettlementHold, {
+          where: {
+            user_id: userId,
+            currency: dto.currency,
+            released: false,
+            release_at: MoreThan(new Date()),
+          },
+          order: { release_at: "ASC" },
+        });
+        if (Array.isArray(activeHolds) && activeHolds.length > 0) {
+          const lockedBalance = this.roundMoney(
+            activeHolds.reduce((sum, h) => sum + parseFloat(h.amount?.toString() || "0"), 0)
+          );
+          const transferableBalance = Math.max(
+            0,
+            this.roundMoney(currentBalance - lockedBalance)
+          );
+          if (dto.amount > transferableBalance) {
+            const nextRelease = activeHolds[0]?.release_at
+              ? new Date(activeHolds[0].release_at).toLocaleDateString("en-US", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })
+              : "the next payout window";
+            throw new BadRequestException(
+              `${dto.currency} ${lockedBalance.toFixed(2)} of your wallet balance is locked from listing payouts until ${nextRelease}. Available to transfer now: ${dto.currency} ${transferableBalance.toFixed(2)}.`
+            );
+          }
+        }
+      }
+
       const senderOpening = currentBalance;
       const senderClosing = this.roundMoney(senderOpening - Math.abs(dto.amount));
       senderAccount.balance = senderClosing;
@@ -335,6 +372,17 @@ export class SexyyoTransactionService {
       await queryRunner.manager.save(Transactions, [senderDebit, recipientCredit]);
       await queryRunner.commitTransaction();
 
+      this.sendTransferReceipts(
+        userId,
+        recipientAccount.user_id,
+        senderAccount.account_name,
+        recipientAccount.account_name,
+        dto.amount,
+        dto.currency,
+        narration,
+        paymentRef
+      ).catch(() => {});
+
       return {
         success: true,
         message: "Transfer completed successfully.",
@@ -354,6 +402,62 @@ export class SexyyoTransactionService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  private async sendTransferReceipts(
+    senderUserId: number,
+    recipientUserId: number | null | undefined,
+    senderName: string,
+    recipientName: string,
+    amount: number,
+    currency: string,
+    narration: string,
+    reference: string
+  ): Promise<void> {
+    if (!this.mailService) return;
+    const userRepo = this.dataSource.getRepository(User);
+    const [senderUser, recipientUser] = await Promise.all([
+      userRepo.findOne({ where: { id: senderUserId } }).catch(() => null),
+      recipientUserId
+        ? userRepo.findOne({ where: { id: recipientUserId } }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+    const amountFormatted = `${Number(amount).toLocaleString("en-US", {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })} ${currency}`;
+    const timestamp = new Date();
+
+    await Promise.allSettled([
+      senderUser?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: senderUser.email,
+            recipientName: senderName,
+            direction: "SENT",
+            title: narration || "Pedxo Wallet Transfer",
+            itemDescription: narration || `Transfer to ${recipientName}`,
+            amountFormatted,
+            counterpartyLabel: "Recipient",
+            counterpartyName: recipientName,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+      recipientUser?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: recipientUser.email,
+            recipientName: recipientName,
+            direction: "RECEIVED",
+            title: narration || "Pedxo Wallet Transfer",
+            itemDescription: narration || `Transfer from ${senderName}`,
+            amountFormatted,
+            counterpartyLabel: "Sender",
+            counterpartyName: senderName,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+    ]);
   }
 
   async withdraw(userId: number, dto: SexyyoWithdrawDto) {
@@ -397,6 +501,32 @@ export class SexyyoTransactionService {
       if (currentBalance < dto.amount) {
         throw new BadRequestException(
           `Insufficient balance in your ${dto.currency} wallet. Current: ${currentBalance.toFixed(2)}, required: ${dto.amount.toFixed(2)}.`
+        );
+      }
+
+      const activeHolds = await queryRunner.manager.find(WalletSettlementHold, {
+        where: {
+          user_id: userId,
+          currency: dto.currency,
+          released: false,
+          release_at: MoreThan(new Date()),
+        },
+        order: { release_at: "ASC" },
+      });
+      const lockedBalance = this.roundMoney(
+        activeHolds.reduce((sum, h) => sum + parseFloat(h.amount?.toString() || "0"), 0)
+      );
+      const withdrawableBalance = Math.max(0, this.roundMoney(currentBalance - lockedBalance));
+      if (dto.amount > withdrawableBalance) {
+        const nextRelease = activeHolds[0]?.release_at
+          ? new Date(activeHolds[0].release_at).toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })
+          : "the next payout window";
+        throw new BadRequestException(
+          `${dto.currency} ${lockedBalance.toFixed(2)} of your wallet balance is pending scheduled payout release on ${nextRelease}. Available to withdraw now: ${dto.currency} ${withdrawableBalance.toFixed(2)}.`
         );
       }
 

@@ -1,9 +1,10 @@
 import { Injectable, Logger, NotFoundException, OnApplicationBootstrap, Optional } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { DataSource, In, Repository } from "typeorm";
+import { DataSource, In, MoreThan, Repository } from "typeorm";
 import { USER_WALLET_CURRENCIES } from "../utils/wallet-currencies";
 import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
 import { randomizeSequentialSavingAccounts } from "../utils/randomize-account-numbers";
+import { WalletSettlementHold } from "../entities/settlement-hold.entity";
 import { Account } from "src/modules/account/entities/account.entity";
 import { User } from "src/modules/account/entities/user.entity";
 import { AccountTypes, Currency } from "src/modules/account/dto/account.dto";
@@ -89,8 +90,35 @@ export class SexyyoWalletService implements OnApplicationBootstrap {
       USDC: "◎",
     };
 
+    const lockedByCurrency = new Map<string, { locked: number; nextReleaseAt: string | null }>();
+    if (this.dataSource) {
+      try {
+        const holds = await this.dataSource.getRepository(WalletSettlementHold).find({
+          where: {
+            user_id: userId,
+            released: false,
+            release_at: MoreThan(new Date()),
+          },
+          order: { release_at: "ASC" },
+        });
+        for (const h of holds) {
+          const prev = lockedByCurrency.get(h.currency) || { locked: 0, nextReleaseAt: null };
+          const amt = parseFloat(h.amount?.toString() || "0");
+          lockedByCurrency.set(h.currency, {
+            locked: Math.round((prev.locked + amt) * 100) / 100,
+            nextReleaseAt: prev.nextReleaseAt || new Date(h.release_at).toISOString(),
+          });
+        }
+      } catch {
+        // Ignore if table not yet created in isolated unit test
+      }
+    }
+
     return accounts.map((acc) => {
       const numBal = parseFloat(acc.balance?.toString() || "0");
+      const holdInfo = lockedByCurrency.get(acc.currency);
+      const lockedBalance = Math.min(numBal, holdInfo?.locked || 0);
+      const withdrawableBalance = Math.max(0, Math.round((numBal - lockedBalance) * 100) / 100);
       const symbol = currencySymbols[acc.currency] || acc.currency;
       return {
         id: acc.id,
@@ -99,6 +127,9 @@ export class SexyyoWalletService implements OnApplicationBootstrap {
         currency: acc.currency,
         symbol,
         balance: numBal,
+        locked_balance: lockedBalance,
+        withdrawable_balance: withdrawableBalance,
+        next_release_at: lockedBalance > 0 ? holdInfo?.nextReleaseAt || null : null,
         is_restricted: !!acc.is_restricted,
         restriction_reason: acc.restriction_reason || null,
         formatted_balance: `${symbol}${numBal.toLocaleString("en-US", {

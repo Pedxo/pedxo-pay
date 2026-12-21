@@ -2,9 +2,11 @@ import { Type } from "class-transformer";
 import {
   ArrayMaxSize,
   IsArray,
+  IsEmail,
   IsISO8601,
   IsIn,
   IsInt,
+  IsOptional,
   IsString,
   Length,
   Matches,
@@ -24,6 +26,23 @@ export class CheckoutItemDto {
   @Min(1)
   @Max(10000)
   quantity: number;
+}
+
+export class CheckoutSplitDto {
+  @IsEmail()
+  recipient_email: string;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(10000)
+  platform_fee_bps?: number;
+
+  @IsOptional()
+  @IsInt()
+  @Min(0)
+  @Max(90)
+  settlement_hold_days?: number;
 }
 
 export class CreateCheckoutDto {
@@ -55,6 +74,11 @@ export class CreateCheckoutDto {
   @IsString()
   @Length(1, 2048)
   cancel_url: string;
+
+  @IsOptional()
+  @ValidateNested()
+  @Type(() => CheckoutSplitDto)
+  split?: CheckoutSplitDto;
 }
 
 export class PayCheckoutDto {
