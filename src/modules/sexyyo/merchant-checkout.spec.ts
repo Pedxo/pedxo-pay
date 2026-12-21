@@ -140,17 +140,17 @@ describe("merchant checkout", () => {
 
   test("keeps private merchant_note off payer view and debit leg, while recording it on merchant credit leg", async () => {
     const { checkout, session, manager } = fixture();
-    (session as any).merchant_note = "Settle 85% to host: Ada Events (ada@hangaut.com)";
+    (session as any).merchant_note = "Host: Ada Events";
     const paidView = await checkout.pay(user, session.id, approval);
     expect((paidView as any).merchant_note).toBeUndefined();
     expect(manager.save).toHaveBeenCalledWith(Transactions, [
       expect.objectContaining({
         amount: -1500,
-        narration: expect.not.stringContaining("Settle 85% to host"),
+        narration: expect.not.stringContaining("Host: Ada Events"),
       }),
       expect.objectContaining({
         amount: 1500,
-        narration: expect.stringContaining("Settle 85% to host: Ada Events (ada@hangaut.com)"),
+        narration: expect.stringContaining("Host: Ada Events"),
       }),
     ]);
   });
