@@ -163,6 +163,7 @@ export class MerchantCheckoutService {
       split_recipient_email: splitEmail,
       platform_fee_bps: platformFeeBps,
       settlement_hold_days: settlementHoldDays,
+      merchant_note: dto.merchant_note?.trim() || null,
     });
     try {
       await repository.insert(session);
@@ -516,6 +517,9 @@ export class MerchantCheckoutService {
       ? session.items.map((it) => `${it.name}${it.quantity > 1 ? ` x${it.quantity}` : ""}`).join(", ")
       : session.description;
     const clientName = refund ? credit.account_name : debit.account_name;
+    const merchantNote = !refund && session.merchant_note ? session.merchant_note.trim() : "";
+    const baseNarration = `${refund ? "Refund" : "Checkout"}: ${session.description} — ${merchant.name} (Client: ${clientName})`;
+    const baseDescription = `${refund ? "Refund for" : "Item:"} ${itemSummary} · Client: ${clientName} · Order: ${session.merchant_order_id}`;
     const details = {
       currency,
       status: TransactionStatus.SUCCESSFUL,
@@ -525,9 +529,15 @@ export class MerchantCheckoutService {
       initiator_accountNumber: debit.account_number,
       recipient_name: credit.account_name,
       recipient_accountNumber: credit.account_number,
-      narration: `${refund ? "Refund" : "Checkout"}: ${session.description} — ${merchant.name} (Client: ${clientName})`.slice(0, 180),
-      description: `${refund ? "Refund for" : "Item:"} ${itemSummary} · Client: ${clientName} · Order: ${session.merchant_order_id}`.slice(0, 240),
+      narration: baseNarration.slice(0, 180),
+      description: baseDescription.slice(0, 240),
     };
+    const merchantCreditNarration = merchantNote
+      ? `Checkout: ${session.description} — ${merchant.name} · ${merchantNote}`.slice(0, 180)
+      : details.narration;
+    const merchantCreditDescription = merchantNote
+      ? `Item: ${itemSummary} · Client: ${clientName} · ${merchantNote} · Order: ${session.merchant_order_id}`.slice(0, 240)
+      : details.description;
     await manager.save(Transactions, [
       {
         ...details,
@@ -539,6 +549,8 @@ export class MerchantCheckoutService {
       },
       {
         ...details,
+        narration: merchantCreditNarration,
+        description: merchantCreditDescription,
         account_number: credit.account_number,
         type: refund ? TransactionTypes.REVERSAL : TransactionTypes.DEPOSIT,
         opening_balance: creditOpening / 100,
@@ -993,6 +1005,8 @@ export class MerchantCheckoutService {
               : `${merchant.name}: ${session.description}`,
             itemDescription: splitHost
               ? `${itemDetail} · Host: ${splitHost.name}`
+              : session.merchant_note
+              ? `${itemDetail} · ${session.merchant_note}`
               : itemDetail,
             amountFormatted: splitHost ? fmt(splitHost.feeMinor) : amountFormatted,
             counterpartyLabel: "Paid By (Client)",
@@ -1053,7 +1067,7 @@ export class MerchantCheckoutService {
   }
 
   private view(session: CheckoutSession) {
-    const { payer_id, ...data } = session;
+    const { payer_id, merchant_note, ...data } = session;
     return {
       ...data,
       status:
