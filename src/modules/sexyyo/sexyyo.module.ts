@@ -12,10 +12,12 @@ import { SexyyoAuthController } from "./controllers/sexyyo-auth.controller";
 import { SexyyoWalletController } from "./controllers/sexyyo-wallet.controller";
 import { SexyyoTransactionController } from "./controllers/sexyyo-transaction.controller";
 import { SexyyoAdminController } from "./controllers/sexyyo-admin.controller";
+import { SexyyoDeveloperController } from "./controllers/sexyyo-developer.controller";
 import { SexyyoAuthService } from "./services/sexyyo-auth.service";
 import { SexyyoWalletService } from "./services/sexyyo-wallet.service";
 import { SexyyoTransactionService } from "./services/sexyyo-transaction.service";
 import { SexyyoAdminService } from "./services/sexyyo-admin.service";
+import { SexyyoDeveloperService } from "./services/sexyyo-developer.service";
 import { SexyyoJwtGuard } from "./guards/sexyyo-jwt.guard";
 import { AdminJwtGuard } from "./guards/admin-jwt.guard";
 
@@ -49,6 +51,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoWalletController,
     SexyyoTransactionController,
     SexyyoAdminController,
+    SexyyoDeveloperController,
     MerchantCheckoutController,
     PayerCheckoutController,
   ],
@@ -61,6 +64,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoWalletService,
     SexyyoTransactionService,
     SexyyoAdminService,
+    SexyyoDeveloperService,
     SexyyoMailService,
     SexyyoJwtGuard,
     AdminJwtGuard,
