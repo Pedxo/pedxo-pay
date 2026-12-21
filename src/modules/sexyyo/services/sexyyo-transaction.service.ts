@@ -5,6 +5,7 @@ import {
   NotFoundException,
   Optional,
 } from "@nestjs/common";
+import { randomUUID } from "node:crypto";
 import { InjectRepository } from "@nestjs/typeorm";
 import { DataSource, In, MoreThan, Repository } from "typeorm";
 import { Account } from "src/modules/account/entities/account.entity";
@@ -20,6 +21,9 @@ import {
 import { User } from "src/modules/account/entities/user.entity";
 import {
   CreateBeneficiaryDto,
+  CreateFxQuoteDto,
+  ExecuteFxConversionDto,
+  FX_CURRENCIES,
   SexyyoCheckoutDto,
   SexyyoDepositDto,
   SexyyoTransferDto,
@@ -30,6 +34,11 @@ import { SexyyoMailService } from "./sexyyo-mail.service";
 import { CheckoutSession, Merchant } from "../checkout.entities";
 import { Beneficiary } from "../entities/beneficiary.entity";
 import { WalletSettlementHold } from "../entities/settlement-hold.entity";
+import { FxConversionQuote } from "../entities/fx-conversion-quote.entity";
+import { CheckoutFxService } from "../checkout-fx.service";
+
+const FX_COMMISSION_BPS = 60; // 0.6% applied silently to conversion spread
+const FX_QUOTE_TTL_MS = 5 * 60 * 1000;
 
 @Injectable()
 export class SexyyoTransactionService {
@@ -39,7 +48,8 @@ export class SexyyoTransactionService {
     private transactionRepo: Repository<Transactions>,
     private dataSource: DataSource,
     private authService: SexyyoAuthService,
-    @Optional() private mailService?: SexyyoMailService
+    @Optional() private mailService?: SexyyoMailService,
+    @Optional() private fxService?: CheckoutFxService
   ) {}
 
   private roundMoney(n: number): number {
@@ -877,10 +887,13 @@ export class SexyyoTransactionService {
   private categorizeTransaction(
     trx: Transactions,
     hasCheckoutSession: boolean
-  ): "CHECKOUT" | "DEPOSIT" | "TRANSFER" | "PAYOUT" {
+  ): "CHECKOUT" | "DEPOSIT" | "TRANSFER" | "PAYOUT" | "CONVERSION" {
     const ref = (trx.payment_ref || "").toUpperCase();
     const text = `${trx.narration || ""} ${trx.description || ""}`.toLowerCase();
 
+    if (ref.startsWith("FX-") || text.includes("fx conversion")) {
+      return "CONVERSION";
+    }
     if (hasCheckoutSession || ref.startsWith("CHK-") || text.includes("checkout")) {
       return "CHECKOUT";
     }
@@ -960,6 +973,386 @@ export class SexyyoTransactionService {
       limit,
       offset,
     };
+  }
+
+  async getFxRates() {
+    if (!this.fxService) {
+      throw new BadRequestException("FX service is unavailable.");
+    }
+    const { rates: usdRates, updated_at } = await this.fxService.getLiveUsdRates();
+    const conversion_rates: Record<string, Record<string, number>> = {};
+    for (const from of FX_CURRENCIES) {
+      conversion_rates[from] = {};
+      for (const to of FX_CURRENCIES) {
+        if (from === to) {
+          conversion_rates[from][to] = 1;
+        } else {
+          const marketRate = usdRates[to] / usdRates[from];
+          const effectiveRate = marketRate * (1 - FX_COMMISSION_BPS / 10000);
+          conversion_rates[from][to] = Number(effectiveRate.toFixed(6));
+        }
+      }
+    }
+    return {
+      usd_rates: usdRates,
+      conversion_rates,
+      updated_at,
+      quote_ttl_seconds: FX_QUOTE_TTL_MS / 1000,
+    };
+  }
+
+  async createFxQuote(userId: number, dto: CreateFxQuoteDto) {
+    if (dto.from_currency === dto.to_currency) {
+      throw new BadRequestException("Please choose two different currencies to convert.");
+    }
+    if (!this.fxService) {
+      throw new BadRequestException("FX service is unavailable.");
+    }
+
+    const fromAccount = await this.accountRepo.findOne({
+      where: {
+        user_id: userId,
+        currency: dto.from_currency,
+        type: AccountTypes.SAVING,
+      },
+    });
+    if (!fromAccount) {
+      throw new BadRequestException(
+        `Wallet for currency ${dto.from_currency} not found on your profile.`
+      );
+    }
+    if (fromAccount.is_restricted) {
+      throw new ForbiddenException(
+        fromAccount.restriction_reason ||
+          `Your ${dto.from_currency} wallet is currently restricted.`
+      );
+    }
+
+    const currentBalance = parseFloat(fromAccount.balance?.toString() || "0");
+    let lockedBalance = 0;
+    let nextReleaseDate: Date | null = null;
+    const holdRepo = this.dataSource.getRepository(WalletSettlementHold);
+    if (holdRepo && typeof holdRepo.find === "function") {
+      try {
+        const activeHolds = await holdRepo.find({
+          where: {
+            user_id: userId,
+            currency: dto.from_currency,
+            released: false,
+            release_at: MoreThan(new Date()),
+          },
+          order: { release_at: "ASC" },
+        });
+        if (Array.isArray(activeHolds) && activeHolds.length > 0) {
+          lockedBalance = this.roundMoney(
+            activeHolds.reduce((sum, h) => sum + parseFloat(h.amount?.toString() || "0"), 0)
+          );
+          nextReleaseDate = activeHolds[0]?.release_at || null;
+        }
+      } catch {
+        // Ignore if table not present in isolated unit test
+      }
+    }
+
+    const withdrawableBalance = Math.max(0, this.roundMoney(currentBalance - lockedBalance));
+    const fromAmount = this.roundMoney(dto.amount);
+    if (fromAmount > withdrawableBalance) {
+      if (lockedBalance > 0 && fromAmount <= currentBalance) {
+        const nextRelease = nextReleaseDate
+          ? new Date(nextReleaseDate).toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })
+          : "the next payout window";
+        throw new BadRequestException(
+          `${dto.from_currency} ${lockedBalance.toFixed(2)} of your balance is locked from listing payouts until ${nextRelease}. Available to convert now: ${dto.from_currency} ${withdrawableBalance.toFixed(2)}.`
+        );
+      }
+      throw new BadRequestException(
+        `Insufficient balance in your ${dto.from_currency} wallet. Available: ${withdrawableBalance.toFixed(2)} ${dto.from_currency}.`
+      );
+    }
+
+    const { rates: usdRates } = await this.fxService.getLiveUsdRates();
+    const fromUsd = usdRates[dto.from_currency as keyof typeof usdRates];
+    const toUsd = usdRates[dto.to_currency as keyof typeof usdRates];
+    if (!fromUsd || !toUsd) {
+      throw new BadRequestException("Unsupported conversion currency pair.");
+    }
+
+    const marketRate = toUsd / fromUsd;
+    const effectiveRate = marketRate * (1 - FX_COMMISSION_BPS / 10000);
+    const toAmount = this.roundMoney(fromAmount * effectiveRate);
+    const feeAmount = this.roundMoney(fromAmount * (FX_COMMISSION_BPS / 10000));
+
+    if (toAmount < 0.01) {
+      throw new BadRequestException(
+        `Amount is too small to convert to ${dto.to_currency}.`
+      );
+    }
+
+    const expiresAt = new Date(Date.now() + FX_QUOTE_TTL_MS);
+    const quoteRepo = this.dataSource.getRepository(FxConversionQuote);
+    const quote = quoteRepo.create({
+      id: randomUUID(),
+      user_id: userId,
+      from_currency: dto.from_currency,
+      to_currency: dto.to_currency,
+      from_amount: fromAmount,
+      market_rate: Number(marketRate.toFixed(8)),
+      effective_rate: Number(effectiveRate.toFixed(8)),
+      fee_bps: FX_COMMISSION_BPS,
+      fee_amount: feeAmount,
+      to_amount: toAmount,
+      expires_at: expiresAt,
+      used: false,
+      payment_ref: null,
+    });
+    await quoteRepo.save(quote);
+
+    return {
+      quote_id: quote.id,
+      from_currency: quote.from_currency,
+      to_currency: quote.to_currency,
+      from_amount: fromAmount,
+      to_amount: toAmount,
+      rate: Number(effectiveRate.toFixed(6)),
+      expires_at: expiresAt.toISOString(),
+      valid_for_seconds: FX_QUOTE_TTL_MS / 1000,
+    };
+  }
+
+  async executeFxConversion(userId: number, dto: ExecuteFxConversionDto) {
+    if (!dto.pin) {
+      throw new BadRequestException("Transaction PIN is required.");
+    }
+    const pinValid = await this.authService.verifyPin(userId, dto.pin);
+    if (!pinValid) {
+      throw new BadRequestException("Invalid transaction PIN.");
+    }
+
+    const quoteLookup = await this.dataSource
+      .getRepository(FxConversionQuote)
+      .findOne({ where: { id: dto.quote_id, user_id: userId } });
+
+    if (!quoteLookup) {
+      throw new NotFoundException("Conversion quote not found.");
+    }
+    if (quoteLookup.used) {
+      throw new BadRequestException("This conversion quote has already been used.");
+    }
+    if (new Date(quoteLookup.expires_at).getTime() <= Date.now()) {
+      throw new BadRequestException(
+        "Conversion rate has expired. Please refresh to lock a new 5-minute rate."
+      );
+    }
+
+    const fromCurrency = quoteLookup.from_currency as Currency;
+    const toCurrency = quoteLookup.to_currency as Currency;
+    const ensuredFromPool = await this.getOrCreatePoolAccount(fromCurrency);
+    const ensuredToPool = await this.getOrCreatePoolAccount(toCurrency);
+    const paymentRef = this.generateRef("FX");
+
+    const queryRunner = this.dataSource.createQueryRunner();
+    await queryRunner.connect();
+    await queryRunner.startTransaction();
+
+    try {
+      const quote = await queryRunner.manager.findOne(FxConversionQuote, {
+        where: { id: dto.quote_id, user_id: userId },
+        lock: { mode: "pessimistic_write" },
+      });
+
+      if (!quote) {
+        throw new NotFoundException("Conversion quote not found.");
+      }
+      if (quote.used) {
+        throw new BadRequestException("This conversion quote has already been used.");
+      }
+      if (new Date(quote.expires_at).getTime() <= Date.now()) {
+        throw new BadRequestException(
+          "Conversion rate has expired. Please refresh to lock a new 5-minute rate."
+        );
+      }
+
+      const ownerUser = await queryRunner.manager.findOne(User, {
+        where: { id: userId },
+      });
+      if (ownerUser?.is_restricted) {
+        throw new ForbiddenException(
+          ownerUser.restriction_reason ||
+            "Your account is currently restricted."
+        );
+      }
+
+      const userAccounts = await queryRunner.manager.find(Account, {
+        where: {
+          user_id: userId,
+          currency: In([fromCurrency, toCurrency]),
+          type: AccountTypes.SAVING,
+        },
+        order: { id: "ASC" },
+        lock: { mode: "pessimistic_write" },
+      });
+
+      const fromAccount = userAccounts.find((a) => a.currency === fromCurrency);
+      const toAccount = userAccounts.find((a) => a.currency === toCurrency);
+
+      if (!fromAccount || !toAccount) {
+        throw new BadRequestException(
+          "Required currency wallets were not found on your profile."
+        );
+      }
+      if (fromAccount.is_restricted) {
+        throw new ForbiddenException(
+          fromAccount.restriction_reason ||
+            `Your ${fromCurrency} wallet is currently restricted.`
+        );
+      }
+      if (toAccount.is_restricted) {
+        throw new ForbiddenException(
+          toAccount.restriction_reason ||
+            `Your ${toCurrency} wallet is currently restricted.`
+        );
+      }
+
+      const fromAmount = this.roundMoney(parseFloat(quote.from_amount.toString()));
+      const toAmount = this.roundMoney(parseFloat(quote.to_amount.toString()));
+      const fromOpening = parseFloat(fromAccount.balance?.toString() || "0");
+
+      if (fromOpening < fromAmount) {
+        throw new BadRequestException(
+          `Insufficient balance in your ${fromCurrency} wallet. Current: ${fromOpening.toFixed(2)}, required: ${fromAmount.toFixed(2)}.`
+        );
+      }
+
+      if (typeof queryRunner.manager.find === "function") {
+        const activeHolds = await queryRunner.manager.find(WalletSettlementHold, {
+          where: {
+            user_id: userId,
+            currency: fromCurrency,
+            released: false,
+            release_at: MoreThan(new Date()),
+          },
+          order: { release_at: "ASC" },
+        });
+        if (Array.isArray(activeHolds) && activeHolds.length > 0) {
+          const lockedBalance = this.roundMoney(
+            activeHolds.reduce((sum, h) => sum + parseFloat(h.amount?.toString() || "0"), 0)
+          );
+          const withdrawable = Math.max(0, this.roundMoney(fromOpening - lockedBalance));
+          if (fromAmount > withdrawable) {
+            const nextRelease = activeHolds[0]?.release_at
+              ? new Date(activeHolds[0].release_at).toLocaleDateString("en-US", {
+                  month: "short",
+                  day: "numeric",
+                  year: "numeric",
+                })
+              : "the next payout window";
+            throw new BadRequestException(
+              `${fromCurrency} ${lockedBalance.toFixed(2)} of your wallet balance is locked from listing payouts until ${nextRelease}. Available to convert now: ${fromCurrency} ${withdrawable.toFixed(2)}.`
+            );
+          }
+        }
+      }
+
+      const poolIds = [ensuredFromPool.id, ensuredToPool.id].sort((a, b) => a - b);
+      const poolAccounts = await queryRunner.manager.find(Account, {
+        where: { id: In(poolIds) },
+        order: { id: "ASC" },
+        lock: { mode: "pessimistic_write" },
+      });
+      const fromPool = poolAccounts.find((p) => p.id === ensuredFromPool.id);
+      const toPool = poolAccounts.find((p) => p.id === ensuredToPool.id);
+
+      const fromClosing = this.roundMoney(fromOpening - fromAmount);
+      const toOpening = parseFloat(toAccount.balance?.toString() || "0");
+      const toClosing = this.roundMoney(toOpening + toAmount);
+
+      fromAccount.balance = fromClosing;
+      toAccount.balance = toClosing;
+      await queryRunner.manager.save(Account, [fromAccount, toAccount]);
+
+      if (fromPool && toPool) {
+        fromPool.balance = this.roundMoney(
+          parseFloat(fromPool.balance?.toString() || "0") + fromAmount
+        );
+        toPool.balance = this.roundMoney(
+          parseFloat(toPool.balance?.toString() || "0") - toAmount
+        );
+        await queryRunner.manager.save(Account, [fromPool, toPool]);
+      }
+
+      const debitTrx = queryRunner.manager.create(Transactions, {
+        account_number: fromAccount.account_number,
+        type: TransactionTypes.PAYOUT,
+        status: TransactionStatus.SUCCESSFUL,
+        opening_balance: fromOpening,
+        amount: -fromAmount,
+        closing_balance: fromClosing,
+        payment_ref: paymentRef,
+        initiator_name: fromAccount.account_name,
+        initiator_accountNumber: fromAccount.account_number,
+        recipient_name: toAccount.account_name,
+        recipient_accountNumber: toAccount.account_number,
+        narration: `FX Conversion: ${fromCurrency} to ${toCurrency}`,
+        description: `Converted ${fromAmount.toFixed(2)} ${fromCurrency} to ${toAmount.toFixed(2)} ${toCurrency}`,
+        ini_reference: quote.id,
+      });
+
+      const creditTrx = queryRunner.manager.create(Transactions, {
+        account_number: toAccount.account_number,
+        type: TransactionTypes.DEPOSIT,
+        status: TransactionStatus.SUCCESSFUL,
+        opening_balance: toOpening,
+        amount: toAmount,
+        closing_balance: toClosing,
+        payment_ref: paymentRef,
+        initiator_name: fromAccount.account_name,
+        initiator_accountNumber: fromAccount.account_number,
+        recipient_name: toAccount.account_name,
+        recipient_accountNumber: toAccount.account_number,
+        narration: `FX Conversion: ${fromCurrency} to ${toCurrency}`,
+        description: `Received ${toAmount.toFixed(2)} ${toCurrency} from ${fromAmount.toFixed(2)} ${fromCurrency}`,
+        ini_reference: quote.id,
+      });
+
+      await queryRunner.manager.save(Transactions, [debitTrx, creditTrx]);
+
+      quote.used = true;
+      quote.payment_ref = paymentRef;
+      await queryRunner.manager.save(FxConversionQuote, quote);
+
+      await queryRunner.commitTransaction();
+
+      return {
+        success: true,
+        message: "Currency converted successfully.",
+        reference: paymentRef,
+        from_currency: fromCurrency,
+        to_currency: toCurrency,
+        from_amount: fromAmount,
+        to_amount: toAmount,
+        rate: Number(quote.effective_rate),
+        new_from_balance: fromClosing,
+        new_to_balance: toClosing,
+      };
+    } catch (err) {
+      await queryRunner.rollbackTransaction();
+      if (
+        err instanceof BadRequestException ||
+        err instanceof NotFoundException ||
+        err instanceof ForbiddenException
+      ) {
+        throw err;
+      }
+      throw new BadRequestException(
+        `FX conversion failed: ${err.message || "Unknown error"}`
+      );
+    } finally {
+      await queryRunner.release();
+    }
   }
 
   private generateRef(prefix = "TRX"): string {
