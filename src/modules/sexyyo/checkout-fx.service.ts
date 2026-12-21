@@ -73,6 +73,85 @@ export class CheckoutFxService {
     return calculateQuotes(usdMinor, await this.pending);
   }
 
+  async getLiveUsdRates(): Promise<{
+    rates: Record<"USD" | "NGN" | "GBP" | "EUR", number>;
+    updated_at: string;
+  }> {
+    const rawUrl =
+      process.env.PEDXO_USD_RATES_URL?.trim() ||
+      "https://open.er-api.com/v6/latest/USD";
+    const cacheKey = `live|${rawUrl}`;
+    if (
+      this.cached &&
+      this.cached.expires > Date.now() &&
+      this.cached.key === cacheKey
+    ) {
+      return {
+        rates: {
+          USD: 1,
+          NGN: this.cached.rates.NGN,
+          GBP: this.cached.rates.GBP,
+          EUR: this.cached.rates.EUR,
+        },
+        updated_at: new Date(this.cached.expires - 300_000).toISOString(),
+      };
+    }
+
+    try {
+      const parsed = parseAllowedCheckoutUrl(rawUrl);
+      const response = await fetch(parsed.href, {
+        signal: AbortSignal.timeout(5000),
+        redirect: "error",
+      });
+      if (!response.ok) throw new Error("Rate fetch failed");
+      const body: any = await response.json();
+      const base = body?.base || body?.base_code;
+      if (base !== "USD" || !body?.rates) throw new Error("Invalid rate payload");
+      const ngn = Number(body.rates.NGN);
+      const gbp = Number(body.rates.GBP);
+      const eur = Number(body.rates.EUR);
+      if (
+        !Number.isFinite(ngn) ||
+        ngn <= 0 ||
+        !Number.isFinite(gbp) ||
+        gbp <= 0 ||
+        !Number.isFinite(eur) ||
+        eur <= 0
+      ) {
+        throw new Error("Invalid currency rate values");
+      }
+      const normalized = { USD: 1, NGN: ngn, GBP: gbp, EUR: eur };
+      this.cached = {
+        rates: normalized,
+        expires: Date.now() + 300_000,
+        key: cacheKey,
+      };
+      return {
+        rates: normalized,
+        updated_at: new Date().toISOString(),
+      };
+    } catch {
+      if (isLocalCheckoutAllowed()) {
+        this.logger.warn(
+          "Live FX fetch failed; using local development fallback rates.",
+        );
+        const normalized = {
+          USD: 1,
+          NGN: LOCAL_DEV_USD_RATES.NGN,
+          GBP: LOCAL_DEV_USD_RATES.GBP,
+          EUR: LOCAL_DEV_USD_RATES.EUR,
+        };
+        return {
+          rates: normalized,
+          updated_at: new Date().toISOString(),
+        };
+      }
+      throw new ServiceUnavailableException(
+        "Exchange rates are temporarily unavailable.",
+      );
+    }
+  }
+
   private async load(
     rawUrl: string,
     cacheKey: string,

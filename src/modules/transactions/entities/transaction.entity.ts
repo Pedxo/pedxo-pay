@@ -26,13 +26,13 @@ export class Transactions {
   @Column()
   status: TransactionStatus;
 
-  @Column({ type: "decimal", precision: 10, scale: 2 })
+  @Column({ type: "decimal", precision: 16, scale: 2 })
   opening_balance: number;
 
-  @Column({ type: "decimal", precision: 10, scale: 2 })
+  @Column({ type: "decimal", precision: 16, scale: 2 })
   amount: number;
 
-  @Column({ type: "decimal", precision: 10, scale: 2 })
+  @Column({ type: "decimal", precision: 16, scale: 2 })
   closing_balance: number;
 
   @Column({ unique: false, nullable: true })

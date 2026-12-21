@@ -4,6 +4,7 @@ import {
   Get,
   HttpCode,
   HttpStatus,
+  Patch,
   Post,
   UseGuards,
 } from "@nestjs/common";
@@ -14,6 +15,7 @@ import {
   SexyyoRegisterDto,
   SexyyoResetPasswordDto,
   SexyyoSetPinDto,
+  SexyyoUpdateProfileDto,
   SexyyoVerifyOtpDto,
 } from "../dto/sexyyo-auth.dto";
 import { SexyyoJwtGuard } from "../guards/sexyyo-jwt.guard";
@@ -40,6 +42,15 @@ export class SexyyoAuthController {
   @UseGuards(SexyyoJwtGuard)
   async getMe(@CurrentUser() user: User) {
     return this.authService.getMe(user.id);
+  }
+
+  @Patch("profile")
+  @UseGuards(SexyyoJwtGuard)
+  async updateProfile(
+    @CurrentUser() user: User,
+    @Body() dto: SexyyoUpdateProfileDto,
+  ) {
+    return this.authService.updateProfile(user.id, dto);
   }
 
   @Post("pin")

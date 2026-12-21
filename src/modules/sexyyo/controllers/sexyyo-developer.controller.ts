@@ -4,7 +4,6 @@ import {
   Get,
   HttpCode,
   Param,
-  ParseUUIDPipe,
   Patch,
   Post,
   UseGuards,
@@ -59,16 +58,6 @@ export class SexyyoDeveloperController {
   @Get("merchants/:slug/sessions")
   listSessions(@CurrentUser() user: User, @Param("slug") slug: string) {
     return this.developerService.listSessions(user.id, slug);
-  }
-
-  @Post("merchants/:slug/sessions/:sessionId/refund")
-  @HttpCode(200)
-  refundSession(
-    @CurrentUser() user: User,
-    @Param("slug") slug: string,
-    @Param("sessionId", ParseUUIDPipe) sessionId: string,
-  ) {
-    return this.developerService.refundSession(user.id, slug, sessionId);
   }
 
   @Get("merchants/:slug/webhooks")

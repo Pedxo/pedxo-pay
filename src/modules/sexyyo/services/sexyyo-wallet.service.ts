@@ -184,7 +184,17 @@ export class SexyyoWalletService implements OnApplicationBootstrap {
       },
       USDT: {
         currency: "USDT",
-        instruction: "USDT deposit address has not been provisioned yet.",
+        instruction: "Send only USDT on the selected network.",
+        networks: [
+          {
+            network: "BEP20",
+            address: "0x8890F58360f9958B1bA63205690001a91353c5bf",
+          },
+          {
+            network: "TRC20",
+            address: "TVh9hnUCs4XLg6aJ5R2k9A6mqT1JYAEmco",
+          },
+        ],
       },
       USDC: {
         currency: "USDC",

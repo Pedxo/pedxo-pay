@@ -28,7 +28,7 @@ export class Account {
   @Column({ nullable: false })
   account_name: string;
 
-  @Column({ type: "decimal", precision: 10, scale: 2, default: 0 })
+  @Column({ type: "decimal", precision: 16, scale: 2, default: 0 })
   balance: number;
 
   @Column({

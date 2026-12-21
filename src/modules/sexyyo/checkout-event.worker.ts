@@ -75,6 +75,12 @@ export class CheckoutEventWorker implements OnModuleInit, OnModuleDestroy {
             const merchant = await this.database
               .getRepository(Merchant)
               .findOneByOrFail({ slug: event.merchant_slug });
+            if (!merchant.webhook_url || !merchant.webhook_url.trim()) {
+              await this.database
+                .getRepository(CheckoutEvent)
+                .update({ id: event.id }, { next_attempt_at: null });
+              return;
+            }
             const body = JSON.stringify(event.payload);
             const signature = checkoutSignature(
               body,

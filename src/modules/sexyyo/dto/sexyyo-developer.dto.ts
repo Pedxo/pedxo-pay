@@ -21,9 +21,10 @@ export class RegisterMerchantDto {
   })
   slug?: string;
 
+  @IsOptional()
   @IsString()
-  @Length(1, 2048)
-  webhook_url: string;
+  @Length(0, 2048)
+  webhook_url?: string;
 
   @IsArray()
   @ArrayMinSize(1)
@@ -40,7 +41,7 @@ export class UpdateMerchantDto {
 
   @IsOptional()
   @IsString()
-  @Length(1, 2048)
+  @Length(0, 2048)
   webhook_url?: string;
 
   @IsOptional()
