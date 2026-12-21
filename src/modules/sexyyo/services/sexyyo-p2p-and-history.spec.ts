@@ -184,4 +184,84 @@ describe("Pedxo-to-Pedxo transfers, beneficiaries & transaction history categori
     ]);
     expect(history.items[2].currency).toBe(Currency.EUR);
   });
+
+  it("allows merchant owner accounts (e.g. henrychuks060@gmail.com) to send and receive P2P transfers", async () => {
+    const merchantOwnerWallet: any = {
+      id: 1,
+      user_id: 50,
+      account_number: "5000000001",
+      account_name: "Henry Chuks",
+      currency: Currency.NGN,
+      type: AccountTypes.SAVING,
+      balance: 25000,
+      is_restricted: false,
+    };
+    const hostWallet: any = {
+      id: 2,
+      user_id: 60,
+      account_number: "6000000001",
+      account_name: "Unlinked Host",
+      currency: Currency.NGN,
+      type: AccountTypes.SAVING,
+      balance: 0,
+      is_restricted: false,
+    };
+
+    const accountRepo = {
+      findOne: jest.fn(async ({ where }: any) => {
+        if (where?.account_number === "6000000001") return hostWallet;
+        if (where?.account_number === "5000000001") return merchantOwnerWallet;
+        return null;
+      }),
+    };
+
+    const manager = {
+      find: jest.fn(async () => [merchantOwnerWallet]),
+      findOne: jest.fn(async (_entity: any, opts: any) => {
+        if (opts?.where?.user_id === 50) return merchantOwnerWallet;
+        if (opts?.where?.id === 2) return hostWallet;
+        if (opts?.where?.id === 60) return { id: 60, is_restricted: false };
+        return null;
+      }),
+      save: jest.fn(async (_entity: any, payload: any) => payload),
+      create: jest.fn((_entity: any, payload: any) => payload),
+    };
+
+    const queryRunner = {
+      connect: jest.fn(),
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn(),
+      rollbackTransaction: jest.fn(),
+      release: jest.fn(),
+      manager,
+    };
+
+    const dataSource = {
+      createQueryRunner: () => queryRunner,
+      getRepository: jest.fn().mockReturnValue({
+        findOne: jest.fn().mockResolvedValue(null),
+      }),
+    };
+
+    const service = new SexyyoTransactionService(
+      accountRepo as never,
+      {} as never,
+      dataSource as never,
+      { verifyPin: jest.fn().mockResolvedValue(true) } as never
+    );
+
+    const lookupMerchant = await service.lookupRecipient("5000000001", Currency.NGN);
+    expect(lookupMerchant.found).toBe(true);
+
+    const sendRes = await service.transfer(50, {
+      recipient_account_number: "6000000001",
+      amount: 10000,
+      currency: Currency.NGN,
+      pin: "482715",
+    });
+
+    expect(sendRes.success).toBe(true);
+    expect(merchantOwnerWallet.balance).toBe(15000);
+    expect(hostWallet.balance).toBe(10000);
+  });
 });

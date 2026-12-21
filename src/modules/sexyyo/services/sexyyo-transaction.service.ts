@@ -119,6 +119,7 @@ export class SexyyoTransactionService {
           currency: dto.currency,
           type: AccountTypes.SAVING,
         },
+        order: { id: "ASC" },
         lock: { mode: "pessimistic_write" },
       });
 
@@ -262,14 +263,41 @@ export class SexyyoTransactionService {
     await queryRunner.startTransaction();
 
     try {
-      const senderAccount = await queryRunner.manager.findOne(Account, {
+      let senderAccount = await queryRunner.manager.findOne(Account, {
         where: {
           user_id: userId,
           currency: dto.currency,
           type: AccountTypes.SAVING,
         },
+        order: { id: "ASC" },
         lock: { mode: "pessimistic_write" },
       });
+
+      if (
+        senderAccount &&
+        parseFloat(senderAccount.balance?.toString() || "0") < dto.amount &&
+        typeof queryRunner.manager.find === "function"
+      ) {
+        const senderWallets = await queryRunner.manager.find(Account, {
+          where: {
+            user_id: userId,
+            currency: dto.currency,
+            type: AccountTypes.SAVING,
+          },
+          order: { id: "ASC" },
+          lock: { mode: "pessimistic_write" },
+        });
+        const funded = Array.isArray(senderWallets)
+          ? senderWallets.find(
+              (w) =>
+                w?.account_number &&
+                parseFloat(w.balance?.toString() || "0") >= dto.amount
+            )
+          : undefined;
+        if (funded) {
+          senderAccount = funded;
+        }
+      }
 
       if (!senderAccount) {
         throw new BadRequestException(
@@ -513,6 +541,7 @@ export class SexyyoTransactionService {
           currency: dto.currency,
           type: AccountTypes.SAVING,
         },
+        order: { id: "ASC" },
         lock: { mode: "pessimistic_write" },
       });
 
@@ -668,6 +697,7 @@ export class SexyyoTransactionService {
             currency,
             type: AccountTypes.SAVING,
           },
+          order: { id: "ASC" },
         });
       }
     }
@@ -683,6 +713,7 @@ export class SexyyoTransactionService {
             currency,
             type: AccountTypes.SAVING,
           },
+          order: { id: "ASC" },
         });
       }
     }
@@ -691,7 +722,7 @@ export class SexyyoTransactionService {
   }
 
   private async isUserTransferRecipient(account: Account | null) {
-    return !!account?.user_id && !(await this.dataSource.getRepository(Merchant).existsBy({ owner_id: account.user_id }));
+    return !!account?.user_id && account.type === AccountTypes.SAVING;
   }
 
   async lookupRecipient(query: string, currency: Currency) {
@@ -1043,6 +1074,7 @@ export class SexyyoTransactionService {
         currency: dto.from_currency,
         type: AccountTypes.SAVING,
       },
+      order: { id: "ASC" },
     });
     if (!fromAccount) {
       throw new BadRequestException(
