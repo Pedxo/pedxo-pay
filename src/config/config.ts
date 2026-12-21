@@ -7,6 +7,7 @@ import { CheckoutEvent, CheckoutSession, Merchant } from "../modules/sexyyo/chec
 import { AdminUser } from "../modules/sexyyo/entities/admin-user.entity";
 import { Beneficiary } from "../modules/sexyyo/entities/beneficiary.entity";
 import { WalletSettlementHold } from "../modules/sexyyo/entities/settlement-hold.entity";
+import { FxConversionQuote } from "../modules/sexyyo/entities/fx-conversion-quote.entity";
 
 dotenvConfig({ path: ".env" });
 
@@ -25,7 +26,7 @@ const config = {
     username: process.env.DATABASE_USERNAME || "root",
     password: process.env.DATABASE_PASSWORD,
     database: process.env.DATABASE || "pedxopay",
-    entities: [User, Account, Transactions, Merchant, CheckoutSession, CheckoutEvent, AdminUser, Beneficiary, WalletSettlementHold],
+    entities: [User, Account, Transactions, Merchant, CheckoutSession, CheckoutEvent, AdminUser, Beneficiary, WalletSettlementHold, FxConversionQuote],
     autoLoadEntities: true,
     logging: (process.env.TYPEORM_LOGGING ? [process.env.TYPEORM_LOGGING] : ["error"]) as LoggerOptions,
     migrations: [__dirname + "/../migrations/*{.ts,.js}"],
@@ -41,7 +42,7 @@ const config = {
     username: process.env.DATABASE_USERNAME || "root",
     password: process.env.DATABASE_PASSWORD,
     database: process.env.DATABASE || "pedxopay",
-    entities: [User, Account, Transactions, Merchant, CheckoutSession, CheckoutEvent, AdminUser, Beneficiary, WalletSettlementHold],
+    entities: [User, Account, Transactions, Merchant, CheckoutSession, CheckoutEvent, AdminUser, Beneficiary, WalletSettlementHold, FxConversionQuote],
     autoLoadEntities: true,
     logging: (process.env.TYPEORM_LOGGING ? [process.env.TYPEORM_LOGGING] : ["error"]) as LoggerOptions,
     migrations: [__dirname + "/../migrations/*{.ts,.js}"],

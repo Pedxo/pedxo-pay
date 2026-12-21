@@ -15,7 +15,9 @@ import { AdminJwtGuard } from "../guards/admin-jwt.guard";
 import { AdminApiKeyGuard } from "../guards/admin-api-key.guard";
 import {
   AdminBootstrapDto,
+  AdminDirectRefundDto,
   AdminLoginDto,
+  AdminRefundTransactionDto,
   AdminTopUpDto,
   RestrictTargetDto,
 } from "../dto/sexyyo-admin.dto";
@@ -91,5 +93,21 @@ export class SexyyoAdminController {
       parseInt(limit, 10) || 50,
       parseInt(offset, 10) || 0
     );
+  }
+
+  @Post("transactions/:id/refund")
+  @UseGuards(AdminJwtGuard)
+  async refundTransaction(
+    @Req() req: any,
+    @Param("id", ParseIntPipe) id: number,
+    @Body() dto: AdminRefundTransactionDto
+  ) {
+    return this.adminService.refundTransaction(req.admin.id, id, dto);
+  }
+
+  @Post("refunds")
+  @UseGuards(AdminJwtGuard)
+  async directRefund(@Req() req: any, @Body() dto: AdminDirectRefundDto) {
+    return this.adminService.directRefund(req.admin.id, dto);
   }
 }

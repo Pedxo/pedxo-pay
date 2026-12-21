@@ -1,4 +1,5 @@
 import {
+  Equals,
   IsBoolean,
   IsEmail,
   IsEnum,
@@ -61,4 +62,45 @@ export class AdminTopUpDto {
   @IsString()
   @MaxLength(255)
   narration?: string;
+}
+
+export class AdminRefundTransactionDto {
+  @IsBoolean()
+  @Equals(true, {
+    message: "Admin reconfirmation is required before executing a refund.",
+  })
+  confirmed: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  reason?: string;
+}
+
+export class AdminDirectRefundDto {
+  @IsNotEmpty()
+  @IsString()
+  from_account_number: string;
+
+  @IsNotEmpty()
+  @IsString()
+  to_account_number: string;
+
+  @IsEnum(Currency)
+  currency: Currency;
+
+  @IsNumber()
+  @Min(0.01)
+  amount: number;
+
+  @IsBoolean()
+  @Equals(true, {
+    message: "Admin reconfirmation is required before executing a refund.",
+  })
+  confirmed: boolean;
+
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  reason?: string;
 }
