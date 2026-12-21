@@ -82,6 +82,15 @@ export class CheckoutSession {
 
   @Column({ type: "datetime", precision: 3, nullable: true })
   paid_at: Date | null;
+
+  @Column({ type: "varchar", length: 255, nullable: true })
+  split_recipient_email: string | null;
+
+  @Column({ type: "int", unsigned: true, nullable: true })
+  platform_fee_bps: number | null;
+
+  @Column({ type: "int", unsigned: true, nullable: true })
+  settlement_hold_days: number | null;
 }
 
 @Entity("wallet_checkout_event")

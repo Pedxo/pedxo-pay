@@ -6,7 +6,7 @@ import {
   Optional,
 } from "@nestjs/common";
 import { InjectRepository } from "@nestjs/typeorm";
-import { DataSource, In, Repository } from "typeorm";
+import { DataSource, In, MoreThan, Repository } from "typeorm";
 import { Account } from "src/modules/account/entities/account.entity";
 import { Transactions } from "src/modules/transactions/entities/transaction.entity";
 import {
@@ -29,6 +29,7 @@ import { SexyyoAuthService } from "./sexyyo-auth.service";
 import { SexyyoMailService } from "./sexyyo-mail.service";
 import { CheckoutSession, Merchant } from "../checkout.entities";
 import { Beneficiary } from "../entities/beneficiary.entity";
+import { WalletSettlementHold } from "../entities/settlement-hold.entity";
 
 @Injectable()
 export class SexyyoTransactionService {
@@ -467,6 +468,32 @@ export class SexyyoTransactionService {
       if (currentBalance < dto.amount) {
         throw new BadRequestException(
           `Insufficient balance in your ${dto.currency} wallet. Current: ${currentBalance.toFixed(2)}, required: ${dto.amount.toFixed(2)}.`
+        );
+      }
+
+      const activeHolds = await queryRunner.manager.find(WalletSettlementHold, {
+        where: {
+          user_id: userId,
+          currency: dto.currency,
+          released: false,
+          release_at: MoreThan(new Date()),
+        },
+        order: { release_at: "ASC" },
+      });
+      const lockedBalance = this.roundMoney(
+        activeHolds.reduce((sum, h) => sum + parseFloat(h.amount?.toString() || "0"), 0)
+      );
+      const withdrawableBalance = Math.max(0, this.roundMoney(currentBalance - lockedBalance));
+      if (dto.amount > withdrawableBalance) {
+        const nextRelease = activeHolds[0]?.release_at
+          ? new Date(activeHolds[0].release_at).toLocaleDateString("en-US", {
+              month: "short",
+              day: "numeric",
+              year: "numeric",
+            })
+          : "the next payout window";
+        throw new BadRequestException(
+          `${dto.currency} ${lockedBalance.toFixed(2)} of your wallet balance is pending scheduled payout release on ${nextRelease}. Available to withdraw now: ${dto.currency} ${withdrawableBalance.toFixed(2)}.`
         );
       }
 

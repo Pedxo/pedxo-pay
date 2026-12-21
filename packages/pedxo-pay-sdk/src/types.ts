@@ -23,6 +23,12 @@ export interface CheckoutItem {
   quantity: number;
 }
 
+export interface CheckoutSplitConfig {
+  recipient_email: string;
+  platform_fee_bps?: number;
+  settlement_hold_days?: number;
+}
+
 export interface CreateCheckoutSessionInput {
   merchant_order_id: string;
   usd_amount_minor: number;
@@ -31,6 +37,7 @@ export interface CreateCheckoutSessionInput {
   expires_at: string;
   success_url: string;
   cancel_url: string;
+  split?: CheckoutSplitConfig;
 }
 
 export interface CheckoutQuote {

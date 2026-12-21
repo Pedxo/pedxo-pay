@@ -85,6 +85,14 @@ export class PedxoPay {
         "POST",
         `/sexyyo/merchant/checkout-sessions/${encodeURIComponent(sessionId)}/refund`,
       ),
+
+    verifyRecipient: (
+      email: string,
+    ): Promise<{ verified: boolean; email: string; name: string }> =>
+      this.request<{ verified: boolean; email: string; name: string }>(
+        "GET",
+        `/sexyyo/merchant/checkout-sessions/verify-recipient?email=${encodeURIComponent(email)}`,
+      ),
   };
 
   readonly webhooks = {

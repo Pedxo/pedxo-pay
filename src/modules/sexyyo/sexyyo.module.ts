@@ -7,6 +7,7 @@ import { Account } from "../account/entities/account.entity";
 import { Transactions } from "../transactions/entities/transaction.entity";
 import { AdminUser } from "./entities/admin-user.entity";
 import { Beneficiary } from "./entities/beneficiary.entity";
+import { WalletSettlementHold } from "./entities/settlement-hold.entity";
 import { SexyyoAuthController } from "./controllers/sexyyo-auth.controller";
 import { SexyyoWalletController } from "./controllers/sexyyo-wallet.controller";
 import { SexyyoTransactionController } from "./controllers/sexyyo-transaction.controller";
@@ -27,7 +28,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
 
 @Module({
   imports: [
-    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser, Beneficiary, Merchant, CheckoutSession, CheckoutEvent]),
+    TypeOrmModule.forFeature([User, Account, Transactions, AdminUser, Beneficiary, WalletSettlementHold, Merchant, CheckoutSession, CheckoutEvent]),
     JwtModule.registerAsync({
       inject: [ConfigService],
       useFactory: (configService: ConfigService) => {

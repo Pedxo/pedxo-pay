@@ -17,6 +17,7 @@ import {
   TransactionTypes,
 } from "../transactions/transactionEnum/transaction.enum";
 import { CheckoutEvent, CheckoutSession, Merchant } from "./checkout.entities";
+import { WalletSettlementHold } from "./entities/settlement-hold.entity";
 import { CreateCheckoutDto, PayCheckoutDto } from "./checkout.dto";
 import { CheckoutFxService } from "./checkout-fx.service";
 import { SexyyoAuthService } from "./services/sexyyo-auth.service";
@@ -36,6 +37,28 @@ export class MerchantCheckoutService {
     private readonly wallet: SexyyoWalletService,
     @Optional() private readonly mailService?: SexyyoMailService,
   ) {}
+
+  async verifyRecipient(email: string) {
+    const clean = String(email || "").trim().toLowerCase();
+    if (!clean) {
+      throw new BadRequestException("Pedxo wallet email is required.");
+    }
+    const user = await this.database
+      .getRepository(User)
+      .findOne({ where: { email: clean } });
+    if (!user || !user.email_verified) {
+      throw new NotFoundException(
+        "No verified Pedxo Pay wallet found for that email.",
+      );
+    }
+    const fullName =
+      `${user.first_name || ""} ${user.last_name || ""}`.trim() || user.email;
+    return {
+      verified: true,
+      email: user.email,
+      name: fullName,
+    };
+  }
 
   async create(merchant: Merchant, dto: CreateCheckoutDto) {
     const repository = this.database.getRepository(CheckoutSession);
@@ -62,6 +85,25 @@ export class MerchantCheckoutService {
         throw new BadRequestException("Checkout return URL is not allowed.");
       }
     }
+
+    let splitEmail: string | null = null;
+    let platformFeeBps: number | null = null;
+    let settlementHoldDays: number | null = null;
+    if (dto.split?.recipient_email) {
+      const cleanEmail = dto.split.recipient_email.trim().toLowerCase();
+      const recipient = await this.database
+        .getRepository(User)
+        .findOne({ where: { email: cleanEmail } });
+      if (!recipient || !recipient.email_verified) {
+        throw new BadRequestException(
+          "Split recipient Pedxo account not found or unverified.",
+        );
+      }
+      splitEmail = recipient.email;
+      platformFeeBps = dto.split.platform_fee_bps ?? 1500;
+      settlementHoldDays = dto.split.settlement_hold_days ?? 7;
+    }
+
     const session = repository.create({
       ...dto,
       ...order,
@@ -69,6 +111,9 @@ export class MerchantCheckoutService {
       status: "pending",
       expires_at: expiresAt,
       quotes: await this.fx.quote(dto.usd_amount_minor),
+      split_recipient_email: splitEmail,
+      platform_fee_bps: platformFeeBps,
+      settlement_hold_days: settlementHoldDays,
     });
     try {
       await repository.insert(session);
@@ -148,17 +193,43 @@ export class MerchantCheckoutService {
         slug: session.merchant_slug,
       });
       const reference = randomUUID();
-      const settled = await this.move(
-        manager,
-        merchant,
-        session,
-        user.id,
-        merchant.owner_id,
-        quote.currency,
-        quote.amount_minor,
-        reference,
-        false,
-      );
+      let splitHostUser: User | null = null;
+      if (session.split_recipient_email) {
+        const candidate = await manager.findOne(User, {
+          where: { email: session.split_recipient_email.toLowerCase() },
+        });
+        if (
+          candidate &&
+          candidate.id !== user.id &&
+          candidate.id !== merchant.owner_id
+        ) {
+          splitHostUser = candidate;
+        }
+      }
+
+      const settled = splitHostUser
+        ? await this.moveSplit(
+            manager,
+            merchant,
+            session,
+            user.id,
+            splitHostUser.id,
+            merchant.owner_id,
+            quote.currency,
+            quote.amount_minor,
+            reference,
+          )
+        : await this.move(
+            manager,
+            merchant,
+            session,
+            user.id,
+            merchant.owner_id,
+            quote.currency,
+            quote.amount_minor,
+            reference,
+            false,
+          );
       Object.assign(session, {
         status: "paid",
         payer_id: user.id,
@@ -179,6 +250,7 @@ export class MerchantCheckoutService {
         reference,
         settled.payerName,
         settled.receiverName,
+        settled.splitHost,
       ).catch(() => {});
       return result;
     });
@@ -376,6 +448,189 @@ export class MerchantCheckoutService {
     return {
       payerName: debit.account_name,
       receiverName: credit.account_name,
+      splitHost: undefined as
+        | {
+            userId: number;
+            name: string;
+            amountMinor: number;
+            feeMinor: number;
+            releaseAt: Date | null;
+          }
+        | undefined,
+    };
+  }
+
+  private async moveSplit(
+    manager: EntityManager,
+    merchant: Merchant,
+    session: CheckoutSession,
+    sender: number,
+    hostUserId: number,
+    platformOwnerId: number,
+    currency: Currency,
+    amount: number,
+    reference: string,
+  ) {
+    const accounts = await manager.find(Account, {
+      where: {
+        user_id: In([sender, hostUserId, platformOwnerId]),
+        currency,
+        type: AccountTypes.SAVING,
+      },
+      order: { id: "ASC" },
+      lock: { mode: "pessimistic_write" },
+    });
+    const debit = accounts.find((a) => a.user_id === sender);
+    const hostCredit = accounts.find((a) => a.user_id === hostUserId);
+    const platformCredit = accounts.find((a) => a.user_id === platformOwnerId);
+
+    if (!debit || !hostCredit || !platformCredit) {
+      throw new ConflictException("Settlement wallets are unavailable.");
+    }
+    if (debit.is_restricted) {
+      throw new ForbiddenException(
+        debit.restriction_reason || `Your ${currency} wallet is currently restricted.`,
+      );
+    }
+    if (hostCredit.is_restricted) {
+      throw new ForbiddenException(
+        hostCredit.restriction_reason ||
+          `Host ${currency} wallet is currently restricted.`,
+      );
+    }
+    if (platformCredit.is_restricted) {
+      throw new ForbiddenException(
+        platformCredit.restriction_reason ||
+          `Merchant ${currency} wallet is currently restricted.`,
+      );
+    }
+    if (session.expires_at.getTime() <= Date.now()) {
+      throw new ConflictException("Checkout is no longer payable.");
+    }
+
+    const debitOpening = Math.round(Number(debit.balance) * 100);
+    if (debitOpening < amount) {
+      throw new BadRequestException({
+        message: "Insufficient wallet balance.",
+        error: "INSUFFICIENT_FUNDS",
+        currentBalance: debitOpening / 100,
+        requiredAmount: amount / 100,
+        currency,
+      });
+    }
+
+    const bps = Math.min(10000, Math.max(0, Number(session.platform_fee_bps ?? 1500)));
+    const feeMinor = Math.round((amount * bps) / 10000);
+    const hostMinor = amount - feeMinor;
+
+    const hostOpening = Math.round(Number(hostCredit.balance) * 100);
+    const platformOpening = Math.round(Number(platformCredit.balance) * 100);
+    if (
+      hostOpening + hostMinor > 9_999_999_999 ||
+      platformOpening + feeMinor > 9_999_999_999
+    ) {
+      throw new ConflictException("Wallet balance limit exceeded.");
+    }
+
+    debit.balance = (debitOpening - amount) / 100;
+    hostCredit.balance = (hostOpening + hostMinor) / 100;
+    platformCredit.balance = (platformOpening + feeMinor) / 100;
+    await manager.save(Account, [debit, hostCredit, platformCredit]);
+
+    const itemSummary =
+      Array.isArray(session.items) && session.items.length > 0
+        ? session.items
+            .map((it) => `${it.name}${it.quantity > 1 ? ` x${it.quantity}` : ""}`)
+            .join(", ")
+        : session.description;
+
+    const txRows: Partial<Transactions>[] = [
+      {
+        currency,
+        status: TransactionStatus.SUCCESSFUL,
+        payment_ref: reference,
+        ini_reference: session.id,
+        account_number: debit.account_number,
+        type: TransactionTypes.PAYOUT,
+        opening_balance: debitOpening / 100,
+        closing_balance: Number(debit.balance),
+        amount: -amount / 100,
+        initiator_name: debit.account_name,
+        initiator_accountNumber: debit.account_number,
+        recipient_name: hostCredit.account_name,
+        recipient_accountNumber: hostCredit.account_number,
+        narration: `Checkout: ${session.description} — ${merchant.name} (Client: ${debit.account_name})`.slice(0, 180),
+        description: `Item: ${itemSummary} · Client: ${debit.account_name} · Order: ${session.merchant_order_id}`.slice(0, 240),
+      },
+    ];
+
+    if (hostMinor > 0) {
+      txRows.push({
+        currency,
+        status: TransactionStatus.SUCCESSFUL,
+        payment_ref: `${reference}-host`,
+        ini_reference: session.id,
+        account_number: hostCredit.account_number,
+        type: TransactionTypes.DEPOSIT,
+        opening_balance: hostOpening / 100,
+        closing_balance: Number(hostCredit.balance),
+        amount: hostMinor / 100,
+        initiator_name: debit.account_name,
+        initiator_accountNumber: debit.account_number,
+        recipient_name: hostCredit.account_name,
+        recipient_accountNumber: hostCredit.account_number,
+        narration: `Checkout Earnings (85%): ${session.description} — Client: ${debit.account_name}`.slice(0, 180),
+        description: `Host payout for ${itemSummary} · Client: ${debit.account_name} · Order: ${session.merchant_order_id}`.slice(0, 240),
+      });
+    }
+
+    if (feeMinor > 0) {
+      txRows.push({
+        currency,
+        status: TransactionStatus.SUCCESSFUL,
+        payment_ref: `${reference}-fee`,
+        ini_reference: session.id,
+        account_number: platformCredit.account_number,
+        type: TransactionTypes.DEPOSIT,
+        opening_balance: platformOpening / 100,
+        closing_balance: Number(platformCredit.balance),
+        amount: feeMinor / 100,
+        initiator_name: debit.account_name,
+        initiator_accountNumber: debit.account_number,
+        recipient_name: platformCredit.account_name,
+        recipient_accountNumber: platformCredit.account_number,
+        narration: `Checkout Fee (${(bps / 100).toFixed(0)}%): ${session.description} — ${merchant.name} (Client: ${debit.account_name})`.slice(0, 180),
+        description: `Platform fee for ${itemSummary} · Host: ${hostCredit.account_name} · Order: ${session.merchant_order_id}`.slice(0, 240),
+      });
+    }
+
+    await manager.save(Transactions, txRows as Transactions[]);
+
+    let releaseAt: Date | null = null;
+    const holdDays = Number(session.settlement_hold_days ?? 7);
+    if (holdDays > 0 && hostMinor > 0) {
+      releaseAt = new Date(Date.now() + holdDays * 86_400_000);
+      await manager.insert(WalletSettlementHold, {
+        user_id: hostUserId,
+        account_id: hostCredit.id,
+        currency,
+        amount: hostMinor / 100,
+        checkout_session_id: session.id,
+        release_at: releaseAt,
+        released: false,
+      });
+    }
+
+    return {
+      payerName: debit.account_name,
+      receiverName: platformCredit.account_name,
+      splitHost: {
+        userId: hostUserId,
+        name: hostCredit.account_name,
+        amountMinor: hostMinor,
+        feeMinor,
+        releaseAt,
+      },
     };
   }
 
@@ -388,22 +643,43 @@ export class MerchantCheckoutService {
     reference: string,
     payerName: string,
     receiverName: string,
+    splitHost?: {
+      userId: number;
+      name: string;
+      amountMinor: number;
+      feeMinor: number;
+      releaseAt: Date | null;
+    },
   ): Promise<void> {
     if (!this.mailService) return;
-    const amountFormatted = `${(amountMinor / 100).toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    })} ${currency}`;
-    const itemSummary = Array.isArray(session.items) && session.items.length > 0
-      ? session.items.map((it) => `${it.name} (x${it.quantity})`).join(", ")
-      : session.description;
+    const fmt = (minor: number) =>
+      `${(minor / 100).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} ${currency}`;
+    const amountFormatted = fmt(amountMinor);
+    const itemSummary =
+      Array.isArray(session.items) && session.items.length > 0
+        ? session.items.map((it) => `${it.name} (x${it.quantity})`).join(", ")
+        : session.description;
     const itemDetail = `${session.description} — ${itemSummary}`;
     const timestamp = session.paid_at || new Date();
 
-    const merchantOwner = await this.database
-      .getRepository(User)
-      .findOne({ where: { id: merchant.owner_id } })
-      .catch(() => null);
+    const userRepo = this.database.getRepository(User);
+    const [merchantOwner, hostUser] = await Promise.all([
+      userRepo.findOne({ where: { id: merchant.owner_id } }).catch(() => null),
+      splitHost
+        ? userRepo.findOne({ where: { id: splitHost.userId } }).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const holdNote = splitHost?.releaseAt
+      ? ` (Withdrawable after ${splitHost.releaseAt.toLocaleDateString("en-US", {
+          month: "short",
+          day: "numeric",
+          year: "numeric",
+        })})`
+      : "";
 
     await Promise.allSettled([
       payer.email
@@ -415,22 +691,42 @@ export class MerchantCheckoutService {
             itemDescription: itemDetail,
             amountFormatted,
             counterpartyLabel: "Paid To",
-            counterpartyName: `${merchant.name} (${receiverName})`,
+            counterpartyName: splitHost
+              ? `${merchant.name} · Host: ${splitHost.name}`
+              : `${merchant.name} (${receiverName})`,
             reference,
             timestamp,
           })
         : Promise.resolve(),
-      merchantOwner?.email
+      hostUser?.email && splitHost && splitHost.amountMinor > 0
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: hostUser.email,
+            recipientName: splitHost.name,
+            direction: "RECEIVED",
+            title: `${merchant.name} Booking Payout: ${session.description}`,
+            itemDescription: `${itemDetail}${holdNote}`,
+            amountFormatted: fmt(splitHost.amountMinor),
+            counterpartyLabel: "Paid By (Client)",
+            counterpartyName: payerName,
+            reference: `${reference}-host`,
+            timestamp,
+          })
+        : Promise.resolve(),
+      merchantOwner?.email && (!splitHost || splitHost.feeMinor > 0)
         ? this.mailService.sendTransactionReceiptEmail({
             toEmail: merchantOwner.email,
             recipientName: receiverName,
             direction: "RECEIVED",
-            title: `${merchant.name}: ${session.description}`,
-            itemDescription: itemDetail,
-            amountFormatted,
+            title: splitHost
+              ? `${merchant.name} Platform Fee (15%): ${session.description}`
+              : `${merchant.name}: ${session.description}`,
+            itemDescription: splitHost
+              ? `${itemDetail} · Host: ${splitHost.name}`
+              : itemDetail,
+            amountFormatted: splitHost ? fmt(splitHost.feeMinor) : amountFormatted,
             counterpartyLabel: "Paid By (Client)",
             counterpartyName: payerName,
-            reference,
+            reference: splitHost ? `${reference}-fee` : reference,
             timestamp,
           })
         : Promise.resolve(),
