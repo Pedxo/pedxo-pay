@@ -163,6 +163,7 @@ export class MerchantCheckoutService {
       split_recipient_email: splitEmail,
       platform_fee_bps: platformFeeBps,
       settlement_hold_days: settlementHoldDays,
+      merchant_note: dto.merchant_note?.trim() || null,
     });
     try {
       await repository.insert(session);
@@ -345,7 +346,16 @@ export class MerchantCheckoutService {
   }
 
   async refund(merchant: Merchant, id: string) {
-    return this.database.transaction(async (manager) => {
+    let refundContext: {
+      session: CheckoutSession;
+      payerId: number;
+      currency: Currency;
+      amountMinor: number;
+      refundRef: string;
+      splitHostUser: User | null;
+    } | null = null;
+
+    const result = await this.database.transaction(async (manager) => {
       const session = await this.lock(manager, id, merchant.slug);
       if (session.status === "refunded") return this.view(session);
       if (
@@ -370,6 +380,7 @@ export class MerchantCheckoutService {
         }
       }
 
+      const refundRef = randomUUID();
       if (splitHostUser) {
         await this.refundSplit(
           manager,
@@ -380,7 +391,7 @@ export class MerchantCheckoutService {
           session.payer_id,
           session.paid_currency,
           session.paid_amount_minor,
-          randomUUID(),
+          refundRef,
         );
       } else {
         await this.move(
@@ -391,15 +402,37 @@ export class MerchantCheckoutService {
           session.payer_id,
           session.paid_currency,
           session.paid_amount_minor,
-          randomUUID(),
+          refundRef,
           true,
         );
       }
       session.status = "refunded";
       await manager.save(session);
       await this.enqueue(manager, session, "checkout.refunded");
+      refundContext = {
+        session,
+        payerId: session.payer_id,
+        currency: session.paid_currency,
+        amountMinor: session.paid_amount_minor,
+        refundRef,
+        splitHostUser,
+      };
       return this.view(session);
     });
+
+    if (refundContext) {
+      this.sendRefundReceipts(
+        merchant,
+        refundContext.session,
+        refundContext.payerId,
+        refundContext.currency,
+        refundContext.amountMinor,
+        refundContext.refundRef,
+        refundContext.splitHostUser,
+      ).catch(() => {});
+    }
+
+    return result;
   }
 
   async expire(id: string) {
@@ -516,6 +549,9 @@ export class MerchantCheckoutService {
       ? session.items.map((it) => `${it.name}${it.quantity > 1 ? ` x${it.quantity}` : ""}`).join(", ")
       : session.description;
     const clientName = refund ? credit.account_name : debit.account_name;
+    const merchantNote = !refund && session.merchant_note ? session.merchant_note.trim() : "";
+    const baseNarration = `${refund ? "Refund" : "Checkout"}: ${session.description} — ${merchant.name} (Client: ${clientName})`;
+    const baseDescription = `${refund ? "Refund for" : "Item:"} ${itemSummary} · Client: ${clientName} · Order: ${session.merchant_order_id}`;
     const details = {
       currency,
       status: TransactionStatus.SUCCESSFUL,
@@ -525,9 +561,15 @@ export class MerchantCheckoutService {
       initiator_accountNumber: debit.account_number,
       recipient_name: credit.account_name,
       recipient_accountNumber: credit.account_number,
-      narration: `${refund ? "Refund" : "Checkout"}: ${session.description} — ${merchant.name} (Client: ${clientName})`.slice(0, 180),
-      description: `${refund ? "Refund for" : "Item:"} ${itemSummary} · Client: ${clientName} · Order: ${session.merchant_order_id}`.slice(0, 240),
+      narration: baseNarration.slice(0, 180),
+      description: baseDescription.slice(0, 240),
     };
+    const merchantCreditNarration = merchantNote
+      ? `Checkout: ${session.description} — ${merchant.name} · ${merchantNote}`.slice(0, 180)
+      : details.narration;
+    const merchantCreditDescription = merchantNote
+      ? `Item: ${itemSummary} · Client: ${clientName} · ${merchantNote} · Order: ${session.merchant_order_id}`.slice(0, 240)
+      : details.description;
     await manager.save(Transactions, [
       {
         ...details,
@@ -539,6 +581,8 @@ export class MerchantCheckoutService {
       },
       {
         ...details,
+        narration: merchantCreditNarration,
+        description: merchantCreditDescription,
         account_number: credit.account_number,
         type: refund ? TransactionTypes.REVERSAL : TransactionTypes.DEPOSIT,
         opening_balance: creditOpening / 100,
@@ -993,11 +1037,103 @@ export class MerchantCheckoutService {
               : `${merchant.name}: ${session.description}`,
             itemDescription: splitHost
               ? `${itemDetail} · Host: ${splitHost.name}`
+              : session.merchant_note
+              ? `${itemDetail} · ${session.merchant_note}`
               : itemDetail,
             amountFormatted: splitHost ? fmt(splitHost.feeMinor) : amountFormatted,
             counterpartyLabel: "Paid By (Client)",
             counterpartyName: payerName,
             reference: splitHost ? `${reference}-fee` : reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+    ]);
+  }
+
+  private async sendRefundReceipts(
+    merchant: Merchant,
+    session: CheckoutSession,
+    payerId: number,
+    currency: Currency,
+    amountMinor: number,
+    reference: string,
+    splitHostUser: User | null,
+  ): Promise<void> {
+    if (!this.mailService) return;
+    const fmt = (minor: number) =>
+      `${(minor / 100).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} ${currency}`;
+    const amountFormatted = fmt(amountMinor);
+    const timestamp = new Date();
+    const userRepo = this.database.getRepository(User);
+    const [payer, merchantOwner] = await Promise.all([
+      userRepo.findOne({ where: { id: payerId } }).catch(() => null),
+      userRepo.findOne({ where: { id: merchant.owner_id } }).catch(() => null),
+    ]);
+    const payerName = payer
+      ? [payer.first_name, payer.last_name].filter(Boolean).join(" ").trim() ||
+        payer.email
+      : "Customer";
+    const ownerName = merchantOwner
+      ? [merchantOwner.first_name, merchantOwner.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || merchant.name
+      : merchant.name;
+    const hostName = splitHostUser
+      ? [splitHostUser.first_name, splitHostUser.last_name]
+          .filter(Boolean)
+          .join(" ")
+          .trim() || splitHostUser.email
+      : null;
+
+    await Promise.allSettled([
+      payer?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: payer.email,
+            recipientName: payerName,
+            direction: "RECEIVED",
+            statusLabel: "Refund Successful",
+            title: `Refund: ${session.description}`,
+            itemDescription: `Refund for ${session.description}`,
+            amountFormatted,
+            counterpartyLabel: "Refunded By",
+            counterpartyName: hostName
+              ? `${merchant.name} · Host: ${hostName}`
+              : merchant.name,
+            reference,
+            timestamp,
+          })
+        : Promise.resolve(),
+      splitHostUser?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: splitHostUser.email,
+            recipientName: hostName || splitHostUser.email,
+            direction: "SENT",
+            statusLabel: "Refund Processed",
+            title: `Refund Issued: ${session.description}`,
+            itemDescription: `Booking refund debited for ${session.description}`,
+            amountFormatted,
+            counterpartyLabel: "Refunded To",
+            counterpartyName: payerName,
+            reference: `${reference}-host`,
+            timestamp,
+          })
+        : Promise.resolve(),
+      merchantOwner?.email
+        ? this.mailService.sendTransactionReceiptEmail({
+            toEmail: merchantOwner.email,
+            recipientName: ownerName,
+            direction: "SENT",
+            statusLabel: "Refund Processed",
+            title: `Refund Issued: ${session.description}`,
+            itemDescription: `Checkout refund processed for ${session.description}`,
+            amountFormatted,
+            counterpartyLabel: "Refunded To",
+            counterpartyName: payerName,
+            reference: `${reference}-merchant`,
             timestamp,
           })
         : Promise.resolve(),
@@ -1053,7 +1189,7 @@ export class MerchantCheckoutService {
   }
 
   private view(session: CheckoutSession) {
-    const { payer_id, ...data } = session;
+    const { payer_id, merchant_note, ...data } = session;
     return {
       ...data,
       status:

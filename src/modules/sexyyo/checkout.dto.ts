@@ -76,6 +76,11 @@ export class CreateCheckoutDto {
   cancel_url: string;
 
   @IsOptional()
+  @IsString()
+  @Length(1, 255)
+  merchant_note?: string;
+
+  @IsOptional()
   @ValidateNested()
   @Type(() => CheckoutSplitDto)
   split?: CheckoutSplitDto;

@@ -91,6 +91,9 @@ export class CheckoutSession {
 
   @Column({ type: "int", unsigned: true, nullable: true })
   settlement_hold_days: number | null;
+
+  @Column({ type: "varchar", length: 255, nullable: true })
+  merchant_note: string | null;
 }
 
 @Entity("wallet_checkout_event")

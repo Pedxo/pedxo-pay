@@ -119,6 +119,7 @@ export class SexyyoTransactionService {
           currency: dto.currency,
           type: AccountTypes.SAVING,
         },
+        order: { id: "ASC" },
         lock: { mode: "pessimistic_write" },
       });
 
@@ -262,14 +263,41 @@ export class SexyyoTransactionService {
     await queryRunner.startTransaction();
 
     try {
-      const senderAccount = await queryRunner.manager.findOne(Account, {
+      let senderAccount = await queryRunner.manager.findOne(Account, {
         where: {
           user_id: userId,
           currency: dto.currency,
           type: AccountTypes.SAVING,
         },
+        order: { id: "ASC" },
         lock: { mode: "pessimistic_write" },
       });
+
+      if (
+        senderAccount &&
+        parseFloat(senderAccount.balance?.toString() || "0") < dto.amount &&
+        typeof queryRunner.manager.find === "function"
+      ) {
+        const senderWallets = await queryRunner.manager.find(Account, {
+          where: {
+            user_id: userId,
+            currency: dto.currency,
+            type: AccountTypes.SAVING,
+          },
+          order: { id: "ASC" },
+          lock: { mode: "pessimistic_write" },
+        });
+        const funded = Array.isArray(senderWallets)
+          ? senderWallets.find(
+              (w) =>
+                w?.account_number &&
+                parseFloat(w.balance?.toString() || "0") >= dto.amount
+            )
+          : undefined;
+        if (funded) {
+          senderAccount = funded;
+        }
+      }
 
       if (!senderAccount) {
         throw new BadRequestException(
@@ -513,6 +541,7 @@ export class SexyyoTransactionService {
           currency: dto.currency,
           type: AccountTypes.SAVING,
         },
+        order: { id: "ASC" },
         lock: { mode: "pessimistic_write" },
       });
 
@@ -604,6 +633,20 @@ export class SexyyoTransactionService {
       await queryRunner.manager.save(Transactions, userDebitTrx);
       await queryRunner.commitTransaction();
 
+      this.sendSingleUserReceipt(userId, {
+        direction: "SENT",
+        statusLabel: "Transaction Successful",
+        title: "Wallet Withdrawal",
+        itemDescription: narration,
+        amountFormatted: `${Number(dto.amount).toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} ${dto.currency}`,
+        counterpartyLabel: "Destination",
+        counterpartyName: destinationInfo,
+        reference: paymentRef,
+      }).catch(() => {});
+
       return {
         success: true,
         message: "Withdrawal submitted successfully and is processing.",
@@ -668,6 +711,7 @@ export class SexyyoTransactionService {
             currency,
             type: AccountTypes.SAVING,
           },
+          order: { id: "ASC" },
         });
       }
     }
@@ -683,6 +727,7 @@ export class SexyyoTransactionService {
             currency,
             type: AccountTypes.SAVING,
           },
+          order: { id: "ASC" },
         });
       }
     }
@@ -691,7 +736,7 @@ export class SexyyoTransactionService {
   }
 
   private async isUserTransferRecipient(account: Account | null) {
-    return !!account?.user_id && !(await this.dataSource.getRepository(Merchant).existsBy({ owner_id: account.user_id }));
+    return !!account?.user_id && account.type === AccountTypes.SAVING;
   }
 
   async lookupRecipient(query: string, currency: Currency) {
@@ -892,6 +937,22 @@ export class SexyyoTransactionService {
       await queryRunner.manager.save(Transactions, [userCredit, poolDebit]);
       await queryRunner.commitTransaction();
 
+      if (userAccount.user_id) {
+        this.sendSingleUserReceipt(userAccount.user_id, {
+          direction: "RECEIVED",
+          statusLabel: "Transaction Successful",
+          title: "Wallet Deposit",
+          itemDescription: narration,
+          amountFormatted: `${Math.abs(Number(dto.amount)).toLocaleString("en-US", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          })} ${dto.currency}`,
+          counterpartyLabel: "Funded Account",
+          counterpartyName: `${userAccount.account_number} (${dto.currency})`,
+          reference: paymentRef,
+        }).catch(() => {});
+      }
+
       return {
         success: true,
         message: "Wallet topped up successfully.",
@@ -1043,6 +1104,7 @@ export class SexyyoTransactionService {
         currency: dto.from_currency,
         type: AccountTypes.SAVING,
       },
+      order: { id: "ASC" },
     });
     if (!fromAccount) {
       throw new BadRequestException(
@@ -1356,6 +1418,23 @@ export class SexyyoTransactionService {
 
       await queryRunner.commitTransaction();
 
+      this.sendSingleUserReceipt(userId, {
+        direction: "CONVERTED",
+        statusLabel: "Transaction Successful",
+        title: `Currency Conversion (${fromCurrency} → ${toCurrency})`,
+        itemDescription: `Converted ${fromAmount.toFixed(2)} ${fromCurrency} to ${toAmount.toFixed(2)} ${toCurrency} (Rate: 1 ${fromCurrency} = ${Number(quote.effective_rate).toFixed(4)} ${toCurrency})`,
+        amountFormatted: `${toAmount.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} ${toCurrency}`,
+        counterpartyLabel: "Converted From",
+        counterpartyName: `${fromAmount.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} ${fromCurrency}`,
+        reference: paymentRef,
+      }).catch(() => {});
+
       return {
         success: true,
         message: "Currency converted successfully.",
@@ -1383,6 +1462,42 @@ export class SexyyoTransactionService {
     } finally {
       await queryRunner.release();
     }
+  }
+
+  private async sendSingleUserReceipt(
+    userId: number,
+    params: {
+      direction: "SENT" | "RECEIVED" | "CONVERTED";
+      statusLabel?: string;
+      title: string;
+      itemDescription: string;
+      amountFormatted: string;
+      counterpartyLabel: string;
+      counterpartyName: string;
+      reference: string;
+    },
+  ): Promise<void> {
+    if (!this.mailService) return;
+    const userRepo = this.dataSource.getRepository(User);
+    if (!userRepo || typeof userRepo.findOne !== "function") return;
+    const user = await userRepo.findOne({ where: { id: userId } }).catch(() => null);
+    if (!user?.email) return;
+    const recipientName =
+      [user.first_name, user.last_name].filter(Boolean).join(" ").trim() ||
+      user.email;
+    await this.mailService.sendTransactionReceiptEmail({
+      toEmail: user.email,
+      recipientName,
+      direction: params.direction,
+      statusLabel: params.statusLabel || "Transaction Successful",
+      title: params.title,
+      itemDescription: params.itemDescription,
+      amountFormatted: params.amountFormatted,
+      counterpartyLabel: params.counterpartyLabel,
+      counterpartyName: params.counterpartyName,
+      reference: params.reference,
+      timestamp: new Date(),
+    });
   }
 
   private generateRef(prefix = "TRX"): string {

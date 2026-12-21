@@ -100,7 +100,7 @@ export class SexyyoMailService {
   async sendTransactionReceiptEmail(params: {
     toEmail: string;
     recipientName?: string;
-    direction: "SENT" | "RECEIVED";
+    direction: "SENT" | "RECEIVED" | "CONVERTED";
     title: string;
     itemDescription: string;
     amountFormatted: string;
@@ -108,6 +108,7 @@ export class SexyyoMailService {
     counterpartyName: string;
     reference: string;
     timestamp: Date;
+    statusLabel?: string;
   }): Promise<{ sent: boolean; reason?: string; id?: string }> {
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey || !params.toEmail) {
@@ -117,9 +118,17 @@ export class SexyyoMailService {
     const fromAddress =
       process.env.RESEND_FROM || "Pedxo Pay <victor@pedxo.com>";
     const isReceived = params.direction === "RECEIVED";
-    const badgeColor = isReceived ? "#15803d" : "#0f172a";
-    const badgeBg = isReceived ? "#f0fdf4" : "#f8fafc";
-    const badgeBorder = isReceived ? "#86efac" : "#cbd5e1";
+    const isConverted = params.direction === "CONVERTED";
+    const badgeColor = isReceived || isConverted ? "#15803d" : "#0f172a";
+    const badgeBg = isReceived || isConverted ? "#f0fdf4" : "#f8fafc";
+    const badgeBorder = isReceived || isConverted ? "#86efac" : "#cbd5e1";
+    const statusText = params.statusLabel || "Transaction Successful";
+    const amountPrefix = isReceived ? "+" : isConverted ? "" : "-";
+    const amountBoxLabel = isReceived
+      ? "Credited to Wallet"
+      : isConverted
+        ? "Currency Conversion"
+        : "Debited from Wallet";
     const formattedDate = params.timestamp.toLocaleString("en-US", {
       year: "numeric",
       month: "short",
@@ -138,7 +147,7 @@ export class SexyyoMailService {
 
     const subject = isReceived
       ? `Payment Received: ${params.amountFormatted} — ${params.title}`
-      : `Transaction Successful: ${params.amountFormatted} — ${params.title}`;
+      : `${statusText}: ${params.amountFormatted} — ${params.title}`;
 
     try {
       const response = await fetch("https://api.resend.com/emails", {
@@ -159,8 +168,9 @@ export class SexyyoMailService {
                 <style>
                   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f9fafb; margin: 0; padding: 32px 16px; }
                   .container { max-width: 520px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; border: 1px solid #e5e7eb; padding: 32px 28px; }
-                  .logo { font-size: 22px; font-weight: 800; color: #080C09; margin-bottom: 20px; }
+                  .logo { font-size: 22px; font-weight: 800; color: #080C09; margin-bottom: 16px; }
                   .logo span { color: #10b981; }
+                  .status-pill { display: inline-block; background-color: #e8f7ed; color: #15803d; border: 1px solid #86efac; border-radius: 999px; padding: 4px 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 12px; }
                   .amount-box { background-color: ${badgeBg}; border: 1.5px solid ${badgeBorder}; border-radius: 16px; padding: 20px; text-align: center; margin: 20px 0; }
                   .amount { font-size: 28px; font-weight: 800; color: ${badgeColor}; margin: 4px 0; }
                   .row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #f3f4f6; font-size: 13px; }
@@ -172,12 +182,14 @@ export class SexyyoMailService {
               <body>
                 <div class="container">
                   <div class="logo">Pedxo<span>Pay</span></div>
-                  <h2 style="margin:0 0 8px 0; font-size:18px; color:#111827;">${isReceived ? "Payment Received" : "Transaction Successful"}</h2>
-                  <p style="margin:0; font-size:13px; color:#4b5563;">Hi ${escapeHtml(params.recipientName || "there")}, here is your transaction receipt.</p>
+                  <div class="status-pill">${escapeHtml(statusText)}</div>
+                  <h2 style="margin:0 0 6px 0; font-size:18px; color:#111827;">${isReceived ? "Payment Received" : escapeHtml(statusText)}</h2>
+                  <p style="margin:0; font-size:13px; color:#4b5563;">Hi ${escapeHtml(params.recipientName || "there")}, here is your Online Transaction Receipt.</p>
                   <div class="amount-box">
-                    <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#6b7280; font-weight:700;">${isReceived ? "Credited to Wallet" : "Debited from Wallet"}</div>
-                    <div class="amount">${isReceived ? "+" : "-"}${escapeHtml(params.amountFormatted)}</div>
+                    <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#6b7280; font-weight:700;">${amountBoxLabel}</div>
+                    <div class="amount">${amountPrefix}${escapeHtml(params.amountFormatted)}</div>
                   </div>
+                  <div class="row"><span class="label">Status</span><span class="value" style="color:#15803d;">${escapeHtml(statusText)}</span></div>
                   <div class="row"><span class="label">Item / Description</span><span class="value">${escapeHtml(params.itemDescription)}</span></div>
                   <div class="row"><span class="label">${escapeHtml(params.counterpartyLabel)}</span><span class="value">${escapeHtml(params.counterpartyName)}</span></div>
                   <div class="row"><span class="label">Reference</span><span class="value" style="font-family:monospace; font-size:12px;">${escapeHtml(params.reference)}</span></div>

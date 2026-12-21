@@ -138,6 +138,23 @@ describe("merchant checkout", () => {
     expect(manager.insert).toHaveBeenCalledTimes(1);
   });
 
+  test("keeps private merchant_note off payer view and debit leg, while recording it on merchant credit leg", async () => {
+    const { checkout, session, manager } = fixture();
+    (session as any).merchant_note = "Host: Ada Events";
+    const paidView = await checkout.pay(user, session.id, approval);
+    expect((paidView as any).merchant_note).toBeUndefined();
+    expect(manager.save).toHaveBeenCalledWith(Transactions, [
+      expect.objectContaining({
+        amount: -1500,
+        narration: expect.not.stringContaining("Host: Ada Events"),
+      }),
+      expect.objectContaining({
+        amount: 1500,
+        narration: expect.stringContaining("Host: Ada Events"),
+      }),
+    ]);
+  });
+
   test("rejects wrong PIN without opening a transaction", async () => {
     const { checkout, session, verifyPin, database } = fixture();
     verifyPin.mockResolvedValue(false);
