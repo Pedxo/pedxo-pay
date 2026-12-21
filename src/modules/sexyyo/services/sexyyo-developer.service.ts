@@ -56,9 +56,13 @@ export class SexyyoDeveloperService {
     return [...new Set(parsed)];
   }
 
-  private validateWebhookUrl(raw: string): string {
+  private validateWebhookUrl(raw?: string): string {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed) {
+      return "";
+    }
     try {
-      return parseAllowedCheckoutUrl(String(raw || "").trim()).href;
+      return parseAllowedCheckoutUrl(trimmed).href;
     } catch {
       throw new BadRequestException(
         "Invalid webhook URL. Must be a valid HTTPS URL (or localhost HTTP in development).",

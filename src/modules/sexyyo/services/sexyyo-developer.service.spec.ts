@@ -180,4 +180,57 @@ describe("SexyyoDeveloperService", () => {
     expect(rotated.webhook_secret).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(owned.api_key_hash).not.toBe("old_hash");
   });
+
+  it("registers a merchant without a webhook_url and stores empty string", async () => {
+    const user = {
+      id: 5,
+      first_name: "Ada",
+      last_name: "Okafor",
+      email: "ada@pedxo.com",
+      email_verified: true,
+    };
+    const wallets = [
+      { id: 1, user_id: 5, currency: Currency.NGN, type: "saving", account_number: "2000000001" },
+      { id: 2, user_id: 5, currency: Currency.USD, type: "saving", account_number: "2000000002" },
+      { id: 3, user_id: 5, currency: Currency.EUR, type: "saving", account_number: "2000000003" },
+      { id: 4, user_id: 5, currency: Currency.GBP, type: "saving", account_number: "2000000004" },
+      { id: 5, user_id: 5, currency: Currency.USDT, type: "saving", account_number: "2000000005" },
+      { id: 6, user_id: 5, currency: Currency.USDC, type: "saving", account_number: "2000000006" },
+    ];
+    const insertedMerchants: any[] = [];
+    const userRepo = { findOne: jest.fn().mockResolvedValue(user) };
+    const accountRepo = {
+      find: jest.fn().mockResolvedValue(wallets),
+      findOne: jest.fn().mockResolvedValue(null),
+      create: jest.fn((d) => ({ id: 99, ...d })),
+      save: jest.fn(async (a) => a),
+    };
+    const merchantRepo = {
+      findOneBy: jest.fn().mockResolvedValue(null),
+      create: jest.fn((d) => d),
+      insert: jest.fn(async (m) => {
+        insertedMerchants.push(m);
+        return m;
+      }),
+    };
+    const sessionRepo = { find: jest.fn().mockResolvedValue([]) };
+    const dataSource = {
+      getRepository: jest.fn((entity) => {
+        if (entity === User) return userRepo;
+        if (entity === Account) return accountRepo;
+        if (entity === Merchant) return merchantRepo;
+        if (entity === CheckoutSession) return sessionRepo;
+        return null;
+      }),
+    };
+    const service = new SexyyoDeveloperService(dataSource as any, {} as any);
+
+    const created = await service.registerMerchant(5, {
+      name: "No Webhook Shop",
+      return_origins: ["https://nowebhook.com"],
+    });
+
+    expect(created.merchant.webhook_url).toBe("");
+    expect(insertedMerchants[0].webhook_url).toBe("");
+  });
 });
