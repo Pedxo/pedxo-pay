@@ -30,6 +30,9 @@ import {
 import { createSavingWalletWithUniqueNumber } from "./utils/account-number";
 import { USER_WALLET_CURRENCIES } from "./utils/wallet-currencies";
 
+const DEFAULT_PLATFORM_COMMISSION_EMAIL = "henrychuks060@gmail.com";
+const DUPLICATE_PAYMENT_WINDOW_MS = 10 * 60_000;
+
 @Injectable()
 export class MerchantCheckoutService {
   constructor(
@@ -39,6 +42,32 @@ export class MerchantCheckoutService {
     private readonly wallet: SexyyoWalletService,
     @Optional() private readonly mailService?: SexyyoMailService,
   ) {}
+
+  private async resolvePlatformOwnerId(merchant: Merchant): Promise<number> {
+    const configuredEmail = process.env.PEDXO_COMMISSION_EMAIL?.trim().toLowerCase();
+    const shouldOverride = merchant.slug === "hangaut" || Boolean(configuredEmail);
+    if (!shouldOverride) return merchant.owner_id;
+    const targetEmail = configuredEmail || DEFAULT_PLATFORM_COMMISSION_EMAIL;
+    if (this.database && typeof this.database.getRepository === "function") {
+      try {
+        const userRepo = this.database.getRepository(User);
+        if (userRepo && typeof userRepo.findOne === "function") {
+          const commissionUser = await userRepo.findOne({
+            where: { email: targetEmail },
+          });
+          if (
+            commissionUser &&
+            commissionUser.email?.toLowerCase() === targetEmail
+          ) {
+            return commissionUser.id;
+          }
+        }
+      } catch {
+        // Fall back to merchant.owner_id if User repo is unavailable
+      }
+    }
+    return merchant.owner_id;
+  }
 
   async verifyRecipient(email: string) {
     const clean = String(email || "").trim().toLowerCase();
@@ -242,6 +271,7 @@ export class MerchantCheckoutService {
       const merchant = await manager.findOneByOrFail(Merchant, {
         slug: session.merchant_slug,
       });
+      const platformOwnerId = await this.resolvePlatformOwnerId(merchant);
       const reference = randomUUID();
       let splitHostUser: User | null = null;
       if (session.split_recipient_email) {
@@ -251,11 +281,13 @@ export class MerchantCheckoutService {
         if (
           candidate &&
           candidate.id !== user.id &&
-          candidate.id !== merchant.owner_id
+          candidate.id !== platformOwnerId
         ) {
           splitHostUser = candidate;
         }
       }
+
+      await this.assertNotRecentlyPaid(manager, session, user.id);
 
       const settled = splitHostUser
         ? await this.moveSplit(
@@ -264,7 +296,7 @@ export class MerchantCheckoutService {
             session,
             user.id,
             splitHostUser.id,
-            merchant.owner_id,
+            platformOwnerId,
             quote.currency,
             quote.amount_minor,
             reference,
@@ -274,7 +306,7 @@ export class MerchantCheckoutService {
             merchant,
             session,
             user.id,
-            merchant.owner_id,
+            platformOwnerId,
             quote.currency,
             quote.amount_minor,
             reference,
@@ -301,6 +333,7 @@ export class MerchantCheckoutService {
         settled.payerName,
         settled.receiverName,
         settled.splitHost,
+        platformOwnerId,
       ).catch(() => {});
       return result;
     });
@@ -353,6 +386,7 @@ export class MerchantCheckoutService {
       amountMinor: number;
       refundRef: string;
       splitHostUser: User | null;
+      platformOwnerId: number;
     } | null = null;
 
     const result = await this.database.transaction(async (manager) => {
@@ -366,6 +400,7 @@ export class MerchantCheckoutService {
       ) {
         throw new ConflictException("Only paid checkouts can be refunded.");
       }
+      const platformOwnerId = await this.resolvePlatformOwnerId(merchant);
       let splitHostUser: User | null = null;
       if (session.split_recipient_email) {
         const candidate = await manager.findOne(User, {
@@ -374,7 +409,7 @@ export class MerchantCheckoutService {
         if (
           candidate &&
           candidate.id !== session.payer_id &&
-          candidate.id !== merchant.owner_id
+          candidate.id !== platformOwnerId
         ) {
           splitHostUser = candidate;
         }
@@ -387,7 +422,7 @@ export class MerchantCheckoutService {
           merchant,
           session,
           splitHostUser.id,
-          merchant.owner_id,
+          platformOwnerId,
           session.payer_id,
           session.paid_currency,
           session.paid_amount_minor,
@@ -398,7 +433,7 @@ export class MerchantCheckoutService {
           manager,
           merchant,
           session,
-          merchant.owner_id,
+          platformOwnerId,
           session.payer_id,
           session.paid_currency,
           session.paid_amount_minor,
@@ -416,6 +451,7 @@ export class MerchantCheckoutService {
         amountMinor: session.paid_amount_minor,
         refundRef,
         splitHostUser,
+        platformOwnerId,
       };
       return this.view(session);
     });
@@ -429,6 +465,7 @@ export class MerchantCheckoutService {
         refundContext.amountMinor,
         refundContext.refundRef,
         refundContext.splitHostUser,
+        refundContext.platformOwnerId,
       ).catch(() => {});
     }
 
@@ -447,6 +484,30 @@ export class MerchantCheckoutService {
       await manager.save(session);
       await this.enqueue(manager, session, "checkout.expired");
     });
+  }
+
+  // Safety net: a merchant that opens a second session for the same booking
+  // (new order id) must not be able to charge the buyer again straight away.
+  private async assertNotRecentlyPaid(
+    manager: EntityManager,
+    session: CheckoutSession,
+    payerId: number,
+  ) {
+    const previous = await manager.findOne(CheckoutSession, {
+      where: {
+        merchant_slug: session.merchant_slug,
+        payer_id: payerId,
+        status: "paid",
+        description: session.description,
+        usd_amount_minor: session.usd_amount_minor,
+        paid_at: MoreThan(new Date(Date.now() - DUPLICATE_PAYMENT_WINDOW_MS)),
+      },
+    });
+    if (previous?.status === "paid" && previous.id !== session.id) {
+      throw new ConflictException(
+        "You have already paid for this booking. You have not been charged again. To buy another one, try again in 10 minutes.",
+      );
+    }
   }
 
   private async lock(
@@ -627,7 +688,7 @@ export class MerchantCheckoutService {
     });
     const debit = accounts.find((a) => a.user_id === sender);
     let hostCredit = accounts.find((a) => a.user_id === hostUserId);
-    const platformCredit = accounts.find((a) => a.user_id === platformOwnerId);
+    let platformCredit = accounts.find((a) => a.user_id === platformOwnerId);
 
     if (!hostCredit && typeof manager.getRepository === "function") {
       const hostUser = await manager.findOne(User, { where: { id: hostUserId } });
@@ -640,6 +701,24 @@ export class MerchantCheckoutService {
         {
           user_id: hostUserId,
           account_name: hostName,
+          currency,
+        },
+      );
+    }
+
+    if (!platformCredit && typeof manager.getRepository === "function") {
+      const platformUser = await manager.findOne(User, {
+        where: { id: platformOwnerId },
+      });
+      const platformName = platformUser
+        ? `${platformUser.first_name || "User"} ${platformUser.last_name || ""}`.trim() ||
+          platformUser.email
+        : merchant.name;
+      platformCredit = await createSavingWalletWithUniqueNumber(
+        manager.getRepository(Account),
+        {
+          user_id: platformOwnerId,
+          account_name: platformName,
           currency,
         },
       );
@@ -965,6 +1044,7 @@ export class MerchantCheckoutService {
       feeMinor: number;
       releaseAt: Date | null;
     },
+    platformOwnerId?: number,
   ): Promise<void> {
     if (!this.mailService) return;
     const fmt = (minor: number) =>
@@ -982,7 +1062,9 @@ export class MerchantCheckoutService {
 
     const userRepo = this.database.getRepository(User);
     const [merchantOwner, hostUser] = await Promise.all([
-      userRepo.findOne({ where: { id: merchant.owner_id } }).catch(() => null),
+      userRepo
+        .findOne({ where: { id: platformOwnerId ?? merchant.owner_id } })
+        .catch(() => null),
       splitHost
         ? userRepo.findOne({ where: { id: splitHost.userId } }).catch(() => null)
         : Promise.resolve(null),
@@ -1058,6 +1140,7 @@ export class MerchantCheckoutService {
     amountMinor: number,
     reference: string,
     splitHostUser: User | null,
+    platformOwnerId?: number,
   ): Promise<void> {
     if (!this.mailService) return;
     const fmt = (minor: number) =>
@@ -1070,7 +1153,9 @@ export class MerchantCheckoutService {
     const userRepo = this.database.getRepository(User);
     const [payer, merchantOwner] = await Promise.all([
       userRepo.findOne({ where: { id: payerId } }).catch(() => null),
-      userRepo.findOne({ where: { id: merchant.owner_id } }).catch(() => null),
+      userRepo
+        .findOne({ where: { id: platformOwnerId ?? merchant.owner_id } })
+        .catch(() => null),
     ]);
     const payerName = payer
       ? [payer.first_name, payer.last_name].filter(Boolean).join(" ").trim() ||

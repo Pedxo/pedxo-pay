@@ -6,6 +6,8 @@ export const FX_CURRENCIES = [
   Currency.NGN,
   Currency.GBP,
   Currency.EUR,
+  Currency.USDT,
+  Currency.USDC,
 ] as const;
 
 export class SexyyoCheckoutDto {
@@ -108,12 +110,12 @@ export class CreateBeneficiaryDto {
 
 export class CreateFxQuoteDto {
   @IsIn(FX_CURRENCIES, {
-    message: "Source currency must be one of: USD, NGN, GBP, EUR",
+    message: "Source currency must be one of: USD, NGN, GBP, EUR, USDT, USDC",
   })
   from_currency: Currency;
 
   @IsIn(FX_CURRENCIES, {
-    message: "Target currency must be one of: USD, NGN, GBP, EUR",
+    message: "Target currency must be one of: USD, NGN, GBP, EUR, USDT, USDC",
   })
   to_currency: Currency;
 
