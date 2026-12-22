@@ -118,7 +118,7 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
     ).rejects.toThrow(BadRequestException);
   });
 
-  it("creates a 5-min locked FX quote with silent 0.6% spread and executes conversion without leaking fees", async () => {
+  it("creates a 5-min locked FX quote with silent 0.8% spread, credits commission to henrychuks060@gmail.com, and executes conversion without leaking fees", async () => {
     const fromAccount: any = {
       id: 1,
       user_id: 9,
@@ -136,6 +136,22 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
       type: "saving",
       account_number: "2222222222",
       account_name: "Test User",
+      balance: 0,
+      is_restricted: false,
+    };
+    const henryUser: any = {
+      id: 99,
+      email: "henrychuks060@gmail.com",
+      first_name: "Henry",
+      last_name: "Chuks",
+    };
+    const henryNgnAccount: any = {
+      id: 3,
+      user_id: 99,
+      currency: Currency.NGN,
+      type: "saving",
+      account_number: "3333333333",
+      account_name: "Henry Chuks",
       balance: 0,
       is_restricted: false,
     };
@@ -181,7 +197,11 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
     const manager = {
       findOne: jest.fn(async (entity: any, opts: any) => {
         if (entity === FxConversionQuote) return quotes.get(opts.where.id) || null;
+        if (entity === User && opts?.where?.email === "henrychuks060@gmail.com") return henryUser;
         if (entity === User) return { id: 9, is_restricted: false };
+        if (entity === Account && opts?.where?.user_id === 99 && opts?.where?.currency === Currency.NGN) {
+          return henryNgnAccount;
+        }
         return null;
       }),
       find: jest.fn(async (entity: any, opts: any) => {
@@ -222,7 +242,7 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
 
     const fxService = {
       getLiveUsdRates: jest.fn(async () => ({
-        rates: { USD: 1, NGN: 1500, GBP: 0.79, EUR: 0.92 },
+        rates: { USD: 1, NGN: 1500, GBP: 0.79, EUR: 0.92, USDT: 1, USDC: 1 },
         updated_at: new Date().toISOString(),
       })),
     };
@@ -245,8 +265,8 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
       amount: 100,
     });
 
-    // 100 USD * 1500 * (1 - 0.006) = 149,100 NGN
-    expect(quoteRes.to_amount).toBe(149100);
+    // 100 USD * 1500 * (1 - 0.008) = 148,800 NGN; 0.8% commission = 1,200 NGN
+    expect(quoteRes.to_amount).toBe(148800);
     expect((quoteRes as any).fee_amount).toBeUndefined();
     expect((quoteRes as any).fee_bps).toBeUndefined();
     expect(quoteRes.valid_for_seconds).toBe(300);
@@ -258,9 +278,14 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
 
     expect(execRes.success).toBe(true);
     expect(fromAccount.balance).toBe(900);
-    expect(toAccount.balance).toBe(149100);
-    expect(savedTrx).toHaveLength(2);
-    expect(savedTrx[0].narration).not.toMatch(/fee|commission|0\.6%/i);
+    expect(toAccount.balance).toBe(148800);
+    expect(henryNgnAccount.balance).toBe(1200);
+    expect(savedTrx).toHaveLength(3);
+    expect(savedTrx[0].narration).not.toMatch(/fee|commission|0\.8%/i);
+    expect(savedTrx[1].narration).not.toMatch(/fee|commission|0\.8%/i);
+    expect(savedTrx[2].account_number).toBe("3333333333");
+    expect(savedTrx[2].amount).toBe(1200);
+    expect(savedTrx[2].narration).toContain("FX Conversion Commission (0.8%)");
 
     // Second execution of same quote must fail
     await expect(
@@ -269,6 +294,62 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
         pin: "482910",
       }),
     ).rejects.toThrow(BadRequestException);
+  });
+
+  it("supports USDT and USDC live-rate conversions to fiat and crypto", async () => {
+    const usdtAccount: any = {
+      id: 1,
+      user_id: 9,
+      currency: Currency.USDT,
+      type: "saving",
+      account_number: "4444444444",
+      account_name: "Crypto User",
+      balance: 200,
+      is_restricted: false,
+    };
+    const accountRepo = {
+      findOne: jest.fn(async ({ where }: any) => {
+        if (where?.user_id === 9 && where?.currency === Currency.USDT) return usdtAccount;
+        return null;
+      }),
+    };
+    const quoteRepo = {
+      create: jest.fn((d: any) => ({ ...d })),
+      save: jest.fn(async (q: any) => q),
+    };
+    const dataSource = {
+      getRepository: jest.fn((entity: any) => {
+        if (entity === FxConversionQuote) return quoteRepo;
+        return { find: jest.fn(async () => []) };
+      }),
+    };
+    const fxService = {
+      getLiveUsdRates: jest.fn(async () => ({
+        rates: { USD: 1, NGN: 1500, GBP: 0.79, EUR: 0.92, USDT: 1.001, USDC: 0.999 },
+        updated_at: new Date().toISOString(),
+      })),
+    };
+    const txService = new SexyyoTransactionService(
+      accountRepo as any,
+      {} as any,
+      dataSource as any,
+      { verifyPin: jest.fn(async () => true) } as any,
+      undefined,
+      fxService as any,
+    );
+
+    const ratesRes = await txService.getFxRates();
+    expect(ratesRes.conversion_rates.USDT.NGN).toBeGreaterThan(0);
+    expect(ratesRes.conversion_rates.USDC.EUR).toBeGreaterThan(0);
+
+    const quote = await txService.createFxQuote(9, {
+      from_currency: Currency.USDT,
+      to_currency: Currency.NGN,
+      amount: 100,
+    });
+    expect(quote.from_currency).toBe(Currency.USDT);
+    expect(quote.to_currency).toBe(Currency.NGN);
+    expect(quote.to_amount).toBeGreaterThan(140000);
   });
 
   it("returns BEP20 and TRC20 USDT deposit networks", async () => {
