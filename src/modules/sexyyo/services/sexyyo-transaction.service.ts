@@ -36,8 +36,10 @@ import { Beneficiary } from "../entities/beneficiary.entity";
 import { WalletSettlementHold } from "../entities/settlement-hold.entity";
 import { FxConversionQuote } from "../entities/fx-conversion-quote.entity";
 import { CheckoutFxService } from "../checkout-fx.service";
+import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
 
-const FX_COMMISSION_BPS = 60; // 0.6% applied silently to conversion spread
+const DEFAULT_PLATFORM_COMMISSION_EMAIL = "henrychuks060@gmail.com";
+const DEFAULT_FX_COMMISSION_BPS = 80; // 0.8% applied silently to conversion spread
 const FX_QUOTE_TTL_MS = 5 * 60 * 1000;
 
 @Injectable()
@@ -54,6 +56,21 @@ export class SexyyoTransactionService {
 
   private roundMoney(n: number): number {
     return Math.round(n * 100) / 100;
+  }
+
+  private getFxCommissionBps(): number {
+    const raw = Number(process.env.PEDXO_FX_COMMISSION_BPS);
+    if (Number.isInteger(raw) && raw >= 0 && raw <= 1000) {
+      return raw;
+    }
+    return DEFAULT_FX_COMMISSION_BPS;
+  }
+
+  private getCommissionEmail(): string {
+    return (
+      process.env.PEDXO_COMMISSION_EMAIL?.trim().toLowerCase() ||
+      DEFAULT_PLATFORM_COMMISSION_EMAIL
+    );
   }
 
   private async getOrCreatePoolAccount(currency: Currency): Promise<Account> {
@@ -1069,15 +1086,18 @@ export class SexyyoTransactionService {
       throw new BadRequestException("FX service is unavailable.");
     }
     const { rates: usdRates, updated_at } = await this.fxService.getLiveUsdRates();
+    const bps = this.getFxCommissionBps();
     const conversion_rates: Record<string, Record<string, number>> = {};
     for (const from of FX_CURRENCIES) {
       conversion_rates[from] = {};
+      const fromRate = Number((usdRates as Record<string, number>)[from] ?? 1);
       for (const to of FX_CURRENCIES) {
         if (from === to) {
           conversion_rates[from][to] = 1;
         } else {
-          const marketRate = usdRates[to] / usdRates[from];
-          const effectiveRate = marketRate * (1 - FX_COMMISSION_BPS / 10000);
+          const toRate = Number((usdRates as Record<string, number>)[to] ?? 1);
+          const marketRate = toRate / fromRate;
+          const effectiveRate = marketRate * (1 - bps / 10000);
           conversion_rates[from][to] = Number(effectiveRate.toFixed(6));
         }
       }
@@ -1165,16 +1185,18 @@ export class SexyyoTransactionService {
     }
 
     const { rates: usdRates } = await this.fxService.getLiveUsdRates();
-    const fromUsd = usdRates[dto.from_currency as keyof typeof usdRates];
-    const toUsd = usdRates[dto.to_currency as keyof typeof usdRates];
-    if (!fromUsd || !toUsd) {
+    const fromUsd = Number((usdRates as Record<string, number>)[dto.from_currency] ?? 1);
+    const toUsd = Number((usdRates as Record<string, number>)[dto.to_currency] ?? 1);
+    if (!Number.isFinite(fromUsd) || fromUsd <= 0 || !Number.isFinite(toUsd) || toUsd <= 0) {
       throw new BadRequestException("Unsupported conversion currency pair.");
     }
 
+    const bps = this.getFxCommissionBps();
     const marketRate = toUsd / fromUsd;
-    const effectiveRate = marketRate * (1 - FX_COMMISSION_BPS / 10000);
+    const effectiveRate = marketRate * (1 - bps / 10000);
+    const grossToAmount = fromAmount * marketRate;
     const toAmount = this.roundMoney(fromAmount * effectiveRate);
-    const feeAmount = this.roundMoney(fromAmount * (FX_COMMISSION_BPS / 10000));
+    const feeAmount = this.roundMoney(Math.max(0, grossToAmount - toAmount));
 
     if (toAmount < 0.01) {
       throw new BadRequestException(
@@ -1192,7 +1214,7 @@ export class SexyyoTransactionService {
       from_amount: fromAmount,
       market_rate: Number(marketRate.toFixed(8)),
       effective_rate: Number(effectiveRate.toFixed(8)),
-      fee_bps: FX_COMMISSION_BPS,
+      fee_bps: bps,
       fee_amount: feeAmount,
       to_amount: toAmount,
       expires_at: expiresAt,
@@ -1287,7 +1309,22 @@ export class SexyyoTransactionService {
       });
 
       const fromAccount = userAccounts.find((a) => a.currency === fromCurrency);
-      const toAccount = userAccounts.find((a) => a.currency === toCurrency);
+      let toAccount = userAccounts.find((a) => a.currency === toCurrency);
+
+      if (!toAccount && typeof queryRunner.manager.getRepository === "function") {
+        const ownerName = ownerUser
+          ? [ownerUser.first_name, ownerUser.last_name].filter(Boolean).join(" ").trim() ||
+            ownerUser.email
+          : "Pedxo User";
+        toAccount = await createSavingWalletWithUniqueNumber(
+          queryRunner.manager.getRepository(Account),
+          {
+            user_id: userId,
+            account_name: ownerName,
+            currency: toCurrency,
+          },
+        );
+      }
 
       if (!fromAccount || !toAccount) {
         throw new BadRequestException(
@@ -1364,12 +1401,75 @@ export class SexyyoTransactionService {
       toAccount.balance = toClosing;
       await queryRunner.manager.save(Account, [fromAccount, toAccount]);
 
+      let commissionCredited = 0;
+      let commissionTrx: Transactions | null = null;
+      const commissionEmail = this.getCommissionEmail();
+      const feeAmount = this.roundMoney(parseFloat(quote.fee_amount?.toString() || "0"));
+      if (feeAmount > 0 && commissionEmail) {
+        const commissionUser = await queryRunner.manager.findOne(User, {
+          where: { email: commissionEmail },
+        });
+        if (
+          commissionUser &&
+          commissionUser.email?.toLowerCase() === commissionEmail &&
+          commissionUser.id !== userId
+        ) {
+          let commissionAccount = await queryRunner.manager.findOne(Account, {
+            where: {
+              user_id: commissionUser.id,
+              currency: toCurrency,
+              type: AccountTypes.SAVING,
+            },
+            lock: { mode: "pessimistic_write" },
+          });
+          if (!commissionAccount && typeof queryRunner.manager.getRepository === "function") {
+            const commOwnerName =
+              [commissionUser.first_name, commissionUser.last_name]
+                .filter(Boolean)
+                .join(" ")
+                .trim() || commissionUser.email;
+            commissionAccount = await createSavingWalletWithUniqueNumber(
+              queryRunner.manager.getRepository(Account),
+              {
+                user_id: commissionUser.id,
+                account_name: commOwnerName,
+                currency: toCurrency,
+              },
+            );
+          }
+          if (commissionAccount && !commissionAccount.is_restricted) {
+            const commOpening = parseFloat(commissionAccount.balance?.toString() || "0");
+            const commClosing = this.roundMoney(commOpening + feeAmount);
+            commissionAccount.balance = commClosing;
+            await queryRunner.manager.save(Account, commissionAccount);
+            commissionCredited = feeAmount;
+            commissionTrx = queryRunner.manager.create(Transactions, {
+              account_number: commissionAccount.account_number,
+              currency: toCurrency,
+              type: TransactionTypes.DEPOSIT,
+              status: TransactionStatus.SUCCESSFUL,
+              opening_balance: commOpening,
+              amount: feeAmount,
+              closing_balance: commClosing,
+              payment_ref: `${paymentRef}-fee`,
+              initiator_name: fromAccount.account_name,
+              initiator_accountNumber: fromAccount.account_number,
+              recipient_name: commissionAccount.account_name,
+              recipient_accountNumber: commissionAccount.account_number,
+              narration: `FX Conversion Commission (${(Number(quote.fee_bps || DEFAULT_FX_COMMISSION_BPS) / 100).toFixed(1)}%): ${fromCurrency} to ${toCurrency}`,
+              description: `FX commission from ${fromAccount.account_name} (${fromAmount.toFixed(2)} ${fromCurrency} -> ${toAmount.toFixed(2)} ${toCurrency})`,
+              ini_reference: quote.id,
+            });
+          }
+        }
+      }
+
       if (fromPool && toPool) {
         fromPool.balance = this.roundMoney(
           parseFloat(fromPool.balance?.toString() || "0") + fromAmount
         );
         toPool.balance = this.roundMoney(
-          parseFloat(toPool.balance?.toString() || "0") - toAmount
+          parseFloat(toPool.balance?.toString() || "0") - (toAmount + commissionCredited)
         );
         await queryRunner.manager.save(Account, [fromPool, toPool]);
       }
@@ -1410,7 +1510,10 @@ export class SexyyoTransactionService {
         ini_reference: quote.id,
       });
 
-      await queryRunner.manager.save(Transactions, [debitTrx, creditTrx]);
+      await queryRunner.manager.save(
+        Transactions,
+        commissionTrx ? [debitTrx, creditTrx, commissionTrx] : [debitTrx, creditTrx],
+      );
 
       quote.used = true;
       quote.payment_ref = paymentRef;

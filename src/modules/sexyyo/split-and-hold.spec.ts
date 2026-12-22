@@ -437,4 +437,70 @@ describe("MerchantCheckoutService 85/15 split, refund & withdrawal hold", () => 
     expect(res.success).toBe(true);
     expect(res.new_balance).toBe(85);
   });
+
+  it("routes 15% hangaut checkout commission directly to henrychuks060@gmail.com", async () => {
+    const session = {
+      id: "sess_henry_comm",
+      merchant_slug: "hangaut",
+      merchant_order_id: "party_henry_1",
+      usd_amount_minor: 10000,
+      description: "Rooftop Mixer",
+      items: [{ name: "Ticket", quantity: 1 }],
+      quotes: [{ currency: Currency.USD, rate: 1, amount_minor: 10000 }],
+      status: "pending",
+      expires_at: new Date(Date.now() + 60_000),
+      split_recipient_email: "host@pedxo.com",
+      platform_fee_bps: 1500,
+      settlement_hold_days: 7,
+    };
+    const merchant = {
+      slug: "hangaut",
+      name: "Hangaut",
+      owner_id: 2, // different owner_id on merchant row
+    } as Merchant;
+    const hostUser = { id: 3, email: "host@pedxo.com" };
+    const henryUser = { id: 99, email: "henrychuks060@gmail.com" };
+
+    const payerAccount = { id: 11, user_id: 1, balance: 200, is_restricted: false, account_name: "Ada", account_number: "2000000001" };
+    const hostAccount = { id: 12, user_id: 3, balance: 0, is_restricted: false, account_name: "Club Host", account_number: "2000000003" };
+    const henryAccount = { id: 14, user_id: 99, balance: 10, is_restricted: false, account_name: "Henry Chuks", account_number: "2000000099" };
+
+    const userRepo = {
+      findOne: jest.fn(async ({ where }: any) => {
+        if (where?.email === "henrychuks060@gmail.com") return henryUser;
+        return null;
+      }),
+    };
+    const manager = {
+      findOne: jest
+        .fn()
+        .mockResolvedValueOnce(session)
+        .mockResolvedValueOnce(hostUser),
+      findOneByOrFail: jest.fn().mockResolvedValue(merchant),
+      find: jest.fn().mockResolvedValue([payerAccount, hostAccount, henryAccount]),
+      save: jest.fn(),
+      insert: jest.fn(),
+    };
+    const database = {
+      transaction: jest.fn((cb) => cb(manager)),
+      getRepository: jest.fn().mockReturnValue(userRepo),
+    };
+    const checkout = new MerchantCheckoutService(
+      database as never,
+      undefined as never,
+      { verifyPin: jest.fn().mockResolvedValue(true) } as never,
+      undefined as never,
+    );
+
+    const res = await checkout.pay(
+      { id: 1, email: "ada@pedxo.com", email_verified: true } as never,
+      "sess_henry_comm",
+      { currency: Currency.USD, pin: "135790" },
+    );
+
+    expect(res.status).toBe("paid");
+    expect(payerAccount.balance).toBe(100);
+    expect(hostAccount.balance).toBe(85);
+    expect(henryAccount.balance).toBe(25); // 10 + 15 (15% commission)
+  });
 });
