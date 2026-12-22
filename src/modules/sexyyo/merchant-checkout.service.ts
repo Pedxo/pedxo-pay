@@ -31,6 +31,7 @@ import { createSavingWalletWithUniqueNumber } from "./utils/account-number";
 import { USER_WALLET_CURRENCIES } from "./utils/wallet-currencies";
 
 const DEFAULT_PLATFORM_COMMISSION_EMAIL = "henrychuks060@gmail.com";
+const DUPLICATE_PAYMENT_WINDOW_MS = 10 * 60_000;
 
 @Injectable()
 export class MerchantCheckoutService {
@@ -286,6 +287,8 @@ export class MerchantCheckoutService {
         }
       }
 
+      await this.assertNotRecentlyPaid(manager, session, user.id);
+
       const settled = splitHostUser
         ? await this.moveSplit(
             manager,
@@ -481,6 +484,30 @@ export class MerchantCheckoutService {
       await manager.save(session);
       await this.enqueue(manager, session, "checkout.expired");
     });
+  }
+
+  // Safety net: a merchant that opens a second session for the same booking
+  // (new order id) must not be able to charge the buyer again straight away.
+  private async assertNotRecentlyPaid(
+    manager: EntityManager,
+    session: CheckoutSession,
+    payerId: number,
+  ) {
+    const previous = await manager.findOne(CheckoutSession, {
+      where: {
+        merchant_slug: session.merchant_slug,
+        payer_id: payerId,
+        status: "paid",
+        description: session.description,
+        usd_amount_minor: session.usd_amount_minor,
+        paid_at: MoreThan(new Date(Date.now() - DUPLICATE_PAYMENT_WINDOW_MS)),
+      },
+    });
+    if (previous?.status === "paid" && previous.id !== session.id) {
+      throw new ConflictException(
+        "You have already paid for this booking. You have not been charged again. To buy another one, try again in 10 minutes.",
+      );
+    }
   }
 
   private async lock(

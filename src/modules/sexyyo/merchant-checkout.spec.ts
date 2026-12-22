@@ -138,6 +138,19 @@ describe("merchant checkout", () => {
     expect(manager.insert).toHaveBeenCalledTimes(1);
   });
 
+  test("does not charge again for a second session of an already paid booking", async () => {
+    const { checkout, session, accounts, manager } = fixture();
+    manager.findOne
+      .mockResolvedValueOnce(session)
+      .mockResolvedValueOnce({ id: "earlier-session", status: "paid" });
+    await expect(checkout.pay(user, session.id, approval)).rejects.toThrow(
+      "already paid",
+    );
+    expect(accounts.map(({ balance }) => balance)).toEqual([4000, 100]);
+    expect(manager.save).not.toHaveBeenCalled();
+    expect(manager.insert).not.toHaveBeenCalled();
+  });
+
   test("keeps private merchant_note off payer view and debit leg, while recording it on merchant credit leg", async () => {
     const { checkout, session, manager } = fixture();
     (session as any).merchant_note = "Host: Ada Events";
