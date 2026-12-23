@@ -23,6 +23,7 @@ import { SexyyoJwtGuard } from "./guards/sexyyo-jwt.guard";
 import { AdminJwtGuard } from "./guards/admin-jwt.guard";
 
 import { SexyyoMailService } from "./services/sexyyo-mail.service";
+import { NigerianBanksService } from "./services/nigerian-banks.service";
 import { CheckoutEvent, CheckoutSession, Merchant } from "./checkout.entities";
 import { CheckoutEventWorker } from "./checkout-event.worker";
 import { CheckoutFxService } from "./checkout-fx.service";
@@ -67,6 +68,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoAdminService,
     SexyyoDeveloperService,
     SexyyoMailService,
+    NigerianBanksService,
     SexyyoJwtGuard,
     AdminJwtGuard,
   ],
@@ -75,6 +77,7 @@ import { MerchantCheckoutService } from "./merchant-checkout.service";
     SexyyoWalletService,
     SexyyoTransactionService,
     SexyyoMailService,
+    NigerianBanksService,
     SexyyoJwtGuard,
   ],
 })

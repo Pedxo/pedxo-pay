@@ -116,6 +116,22 @@ describe("FX Conversion, Profile/KYC, USDT Deposit & Credential Verification", (
     await expect(
       auth.updateProfile(5, { date_of_birth: "2099-01-01" }),
     ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      auth.updateProfile(5, { phone_number: "0802623406585555555" }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      auth.updateProfile(5, { phone_number: "+2348026234065855555" }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      auth.updateProfile(5, { residential_address: "dd" }),
+    ).rejects.toThrow(BadRequestException);
+
+    await expect(
+      auth.updateProfile(5, { country_of_residence: "NotARealCountry" }),
+    ).rejects.toThrow(BadRequestException);
   });
 
   it("creates a 5-min locked FX quote with silent 0.8% spread, credits commission to henrychuks060@gmail.com, and executes conversion without leaking fees", async () => {

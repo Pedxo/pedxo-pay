@@ -214,4 +214,132 @@ export class SexyyoMailService {
       return { sent: false, reason: err?.message };
     }
   }
+
+  async sendWithdrawalAdminAlertEmail(params: {
+    toEmails: string[];
+    userName: string;
+    userEmail: string;
+    userId: number;
+    sourceWalletAccount: string;
+    amountFormatted: string;
+    currency: string;
+    destinationType: "bank" | "crypto";
+    bankName?: string;
+    bankCode?: string;
+    accountNumber: string;
+    accountHolderName?: string;
+    nameVerified?: boolean;
+    cryptoNetwork?: string;
+    reference: string;
+    openingBalance: string;
+    closingBalance: string;
+    timestamp: Date;
+  }): Promise<{ sent: boolean; reason?: string; id?: string }> {
+    const apiKey = process.env.RESEND_API_KEY;
+    const recipients = (params.toEmails || []).filter(Boolean);
+    if (!apiKey || recipients.length === 0) {
+      return {
+        sent: false,
+        reason: "RESEND_API_KEY or admin alert recipient email missing.",
+      };
+    }
+
+    const fromAddress =
+      process.env.RESEND_FROM || "Pedxo Pay <victor@pedxo.com>";
+    const formattedDate = params.timestamp.toLocaleString("en-US", {
+      year: "numeric",
+      month: "short",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      timeZoneName: "short",
+    });
+
+    const escapeHtml = (val: string) =>
+      String(val || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+
+    const subject = `Withdrawal Settlement Request: ${params.amountFormatted} — ${params.accountHolderName || params.userName} (${params.bankName || params.cryptoNetwork || params.destinationType})`;
+    const verificationBadge =
+      params.destinationType === "bank"
+        ? params.nameVerified
+          ? '<span style="background:#e8f7ed;color:#15803d;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Verified via Bank API</span>'
+          : '<span style="background:#fef3c7;color:#92400e;padding:2px 8px;border-radius:999px;font-size:10px;font-weight:700;margin-left:6px;">Manual Name</span>'
+        : "";
+
+    try {
+      const response = await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${apiKey}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          from: fromAddress,
+          to: recipients,
+          subject,
+          html: `
+            <!DOCTYPE html>
+            <html>
+              <head>
+                <meta charset="utf-8">
+                <style>
+                  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; background-color: #f9fafb; margin: 0; padding: 32px 16px; }
+                  .container { max-width: 560px; margin: 0 auto; background-color: #ffffff; border-radius: 20px; border: 1px solid #e5e7eb; padding: 32px 28px; }
+                  .logo { font-size: 22px; font-weight: 800; color: #080C09; margin-bottom: 14px; }
+                  .logo span { color: #10b981; }
+                  .alert-pill { display: inline-block; background-color: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 999px; padding: 4px 12px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 12px; }
+                  .amount-box { background-color: #f0fdf4; border: 1.5px solid #86efac; border-radius: 16px; padding: 20px; text-align: center; margin: 20px 0; }
+                  .amount { font-size: 28px; font-weight: 800; color: #15803d; margin: 4px 0; }
+                  .row { display: flex; justify-content: space-between; padding: 10px 0; border-bottom: 1px solid #f3f4f6; font-size: 13px; gap: 12px; }
+                  .label { color: #6b7280; }
+                  .value { color: #111827; font-weight: 600; text-align: right; max-width: 65%; word-break: break-word; }
+                  .footer { font-size: 12px; color: #9ca3af; text-align: center; margin-top: 24px; }
+                </style>
+              </head>
+              <body>
+                <div class="container">
+                  <div class="logo">Pedxo<span>Pay</span></div>
+                  <div class="alert-pill">Action Required: Transfer Funds to Settle Withdrawal</div>
+                  <h2 style="margin:0 0 6px 0; font-size:18px; color:#111827;">User Withdrawal Request</h2>
+                  <p style="margin:0; font-size:13px; color:#4b5563;">A PedxoPay user has withdrawn from their wallet. Transfer the amount below to their destination account to complete settlement.</p>
+                  <div class="amount-box">
+                    <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#6b7280; font-weight:700;">Amount to Transfer</div>
+                    <div class="amount">${escapeHtml(params.amountFormatted)}</div>
+                  </div>
+                  <div class="row"><span class="label">Account Holder Name</span><span class="value">${escapeHtml(params.accountHolderName || "Not provided")}${verificationBadge}</span></div>
+                  ${
+                    params.destinationType === "bank"
+                      ? `<div class="row"><span class="label">Bank Name</span><span class="value">${escapeHtml(params.bankName || "—")}${params.bankCode ? ` (${escapeHtml(params.bankCode)})` : ""}</span></div>`
+                      : `<div class="row"><span class="label">Crypto Network</span><span class="value">${escapeHtml(params.cryptoNetwork || "—")}</span></div>`
+                  }
+                  <div class="row"><span class="label">${params.destinationType === "bank" ? "Account Number" : "Wallet Address"}</span><span class="value" style="font-family:monospace;">${escapeHtml(params.accountNumber)}</span></div>
+                  <div class="row"><span class="label">PedxoPay User</span><span class="value">${escapeHtml(params.userName)} · ${escapeHtml(params.userEmail)} · PDX-${params.userId}</span></div>
+                  <div class="row"><span class="label">Source Wallet</span><span class="value" style="font-family:monospace;">${escapeHtml(params.sourceWalletAccount)} (${escapeHtml(params.currency)})</span></div>
+                  <div class="row"><span class="label">Wallet Balance</span><span class="value">${escapeHtml(params.openingBalance)} → ${escapeHtml(params.closingBalance)}</span></div>
+                  <div class="row"><span class="label">Payout Reference</span><span class="value" style="font-family:monospace; font-size:12px;">${escapeHtml(params.reference)}</span></div>
+                  <div class="row" style="border-bottom:none;"><span class="label">Date &amp; Time</span><span class="value">${escapeHtml(formattedDate)}</span></div>
+                  <div class="footer">&copy; ${new Date().getFullYear()} Pedxo Pay Settlement Desk</div>
+                </div>
+              </body>
+            </html>
+          `,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const reason = `Resend API error (${response.status}): ${data?.message || JSON.stringify(data)}`;
+        this.logger.warn(reason);
+        return { sent: false, reason };
+      }
+      return { sent: true, id: data.id };
+    } catch (err: any) {
+      this.logger.warn(`Failed to send withdrawal alert email: ${err?.message || err}`);
+      return { sent: false, reason: err?.message };
+    }
+  }
 }

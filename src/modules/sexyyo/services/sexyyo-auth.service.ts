@@ -26,6 +26,10 @@ import {
   validateStrongPassword,
   validateStrongPin,
 } from "../utils/credential-policy";
+import {
+  findValidCountry,
+  validateAndNormalizePhone,
+} from "../utils/countries";
 
 @Injectable()
 export class SexyyoAuthService {
@@ -529,18 +533,42 @@ export class SexyyoAuthService {
       dto.first_name !== undefined ? dto.first_name.trim() : user.first_name;
     const lastName =
       dto.last_name !== undefined ? dto.last_name.trim() : user.last_name;
-    const phoneNumber =
-      dto.phone_number !== undefined
-        ? dto.phone_number.trim() || null
-        : user.phone_number;
-    const residentialAddress =
-      dto.residential_address !== undefined
-        ? dto.residential_address.trim() || null
-        : user.residential_address;
-    const countryOfResidence =
-      dto.country_of_residence !== undefined
-        ? dto.country_of_residence.trim() || null
-        : user.country_of_residence;
+    let phoneNumber = user.phone_number;
+    if (dto.phone_number !== undefined) {
+      const cleanPhone = dto.phone_number.trim();
+      phoneNumber = cleanPhone ? validateAndNormalizePhone(cleanPhone) : null;
+    }
+
+    let residentialAddress = user.residential_address;
+    if (dto.residential_address !== undefined) {
+      const cleanAddress = dto.residential_address.trim();
+      if (!cleanAddress) {
+        residentialAddress = null;
+      } else {
+        if (cleanAddress.length < 5 || !/[a-zA-Z0-9]{2,}/.test(cleanAddress)) {
+          throw new BadRequestException(
+            "Please enter a valid residential address (at least 5 characters).",
+          );
+        }
+        residentialAddress = cleanAddress;
+      }
+    }
+
+    let countryOfResidence = user.country_of_residence;
+    if (dto.country_of_residence !== undefined) {
+      const cleanCountry = dto.country_of_residence.trim();
+      if (!cleanCountry) {
+        countryOfResidence = null;
+      } else {
+        const matchedCountry = findValidCountry(cleanCountry);
+        if (!matchedCountry) {
+          throw new BadRequestException(
+            "Please select a valid country of residence.",
+          );
+        }
+        countryOfResidence = matchedCountry.name;
+      }
+    }
 
     let dateOfBirth = user.date_of_birth;
     if (dto.date_of_birth !== undefined) {

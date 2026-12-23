@@ -21,10 +21,17 @@ import {
 import { SexyyoJwtGuard } from "../guards/sexyyo-jwt.guard";
 import { CurrentUser } from "../guards/current-user.decorator";
 import { User } from "src/modules/account/entities/user.entity";
+import { fetchCountriesCatalog } from "../utils/countries";
 
 @Controller("sexyyo/auth")
 export class SexyyoAuthController {
   constructor(private readonly authService: SexyyoAuthService) {}
+
+  @Get("countries")
+  async getCountries() {
+    const countries = await fetchCountriesCatalog();
+    return { countries };
+  }
 
   @Post("register")
   @HttpCode(HttpStatus.CREATED)

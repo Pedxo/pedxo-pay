@@ -37,9 +37,11 @@ import { WalletSettlementHold } from "../entities/settlement-hold.entity";
 import { FxConversionQuote } from "../entities/fx-conversion-quote.entity";
 import { CheckoutFxService } from "../checkout-fx.service";
 import { createSavingWalletWithUniqueNumber } from "../utils/account-number";
+import { NigerianBanksService } from "./nigerian-banks.service";
 
 const DEFAULT_PLATFORM_COMMISSION_EMAIL = "henrychuks060@gmail.com";
 const DEFAULT_FX_COMMISSION_BPS = 80; // 0.8% applied silently to conversion spread
+const DEFAULT_WITHDRAWAL_ALERT_EMAILS = ["victor@pedxo.com", "bookvikxx@gmail.com"];
 const FX_QUOTE_TTL_MS = 5 * 60 * 1000;
 
 @Injectable()
@@ -51,8 +53,30 @@ export class SexyyoTransactionService {
     private dataSource: DataSource,
     private authService: SexyyoAuthService,
     @Optional() private mailService?: SexyyoMailService,
-    @Optional() private fxService?: CheckoutFxService
+    @Optional() private fxService?: CheckoutFxService,
+    @Optional() private nigerianBanksService?: NigerianBanksService
   ) {}
+
+  async warmup() {
+    if (this.dataSource && typeof this.dataSource.query === "function") {
+      await this.dataSource.query("SELECT 1").catch(() => null);
+    }
+    return {
+      ok: true,
+      service: "pedxo-pay",
+      timestamp: new Date().toISOString(),
+    };
+  }
+
+  private getWithdrawalAlertEmails(): string[] {
+    const raw = process.env.PEDXO_WITHDRAWAL_ALERT_EMAILS?.trim();
+    if (!raw) return DEFAULT_WITHDRAWAL_ALERT_EMAILS;
+    const parsed = raw
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter(Boolean);
+    return parsed.length > 0 ? parsed : DEFAULT_WITHDRAWAL_ALERT_EMAILS;
+  }
 
   private roundMoney(n: number): number {
     return Math.round(n * 100) / 100;
@@ -545,6 +569,35 @@ export class SexyyoTransactionService {
       throw new BadRequestException("Invalid transaction PIN.");
     }
 
+    let resolvedAccountName = dto.account_name?.trim() || "";
+    let nameVerified = false;
+    if (dto.destination_type === "bank" && dto.currency === Currency.NGN) {
+      const cleanAcct = String(dto.destination_account || "").trim();
+      if (!/^\d{10}$/.test(cleanAcct)) {
+        throw new BadRequestException(
+          "Please enter a valid 10-digit Nigerian bank account number."
+        );
+      }
+      if (!dto.bank_name?.trim()) {
+        throw new BadRequestException("Please select a destination bank.");
+      }
+      if (this.nigerianBanksService && dto.bank_code?.trim()) {
+        const resolved = await this.nigerianBanksService.resolveAccount(
+          cleanAcct,
+          dto.bank_code.trim()
+        );
+        if (resolved.resolved && resolved.account_name) {
+          resolvedAccountName = resolved.account_name;
+          nameVerified = true;
+        }
+      }
+      if (!resolvedAccountName) {
+        throw new BadRequestException(
+          "Account holder name is required for bank withdrawal."
+        );
+      }
+    }
+
     const ensuredPool = await this.getOrCreatePoolAccount(dto.currency);
     const paymentRef = this.generateRef("WTH");
     const queryRunner = this.dataSource.createQueryRunner();
@@ -625,7 +678,9 @@ export class SexyyoTransactionService {
       const destinationInfo =
         dto.destination_type === "crypto"
           ? `${dto.crypto_network || "Crypto"} address: ${dto.destination_account}`
-          : `${dto.bank_name || "Bank"} (${dto.destination_account})`;
+          : `${dto.bank_name || "Bank"} · ${dto.destination_account}${
+              resolvedAccountName ? ` (${resolvedAccountName})` : ""
+            }`;
 
       const narration = dto.narration || `Withdrawal payout to ${destinationInfo}`;
 
@@ -640,7 +695,7 @@ export class SexyyoTransactionService {
         payment_ref: paymentRef,
         initiator_name: userAccount.account_name,
         initiator_accountNumber: userAccount.account_number,
-        recipient_name: destinationInfo,
+        recipient_name: resolvedAccountName || destinationInfo,
         recipient_accountNumber: dto.destination_account,
         narration,
         description: `Payout of ${dto.currency} ${dto.amount} to ${destinationInfo}`,
@@ -650,18 +705,43 @@ export class SexyyoTransactionService {
       await queryRunner.manager.save(Transactions, userDebitTrx);
       await queryRunner.commitTransaction();
 
+      const amountFormatted = `${Number(dto.amount).toLocaleString("en-US", {
+        minimumFractionDigits: 2,
+        maximumFractionDigits: 2,
+      })} ${dto.currency}`;
+
       this.sendSingleUserReceipt(userId, {
         direction: "SENT",
         statusLabel: "Transaction Successful",
         title: "Wallet Withdrawal",
         itemDescription: narration,
-        amountFormatted: `${Number(dto.amount).toLocaleString("en-US", {
-          minimumFractionDigits: 2,
-          maximumFractionDigits: 2,
-        })} ${dto.currency}`,
+        amountFormatted,
         counterpartyLabel: "Destination",
         counterpartyName: destinationInfo,
         reference: paymentRef,
+      }).catch(() => {});
+
+      this.sendWithdrawalAdminAlert(userId, {
+        sourceWalletAccount: userAccount.account_number,
+        fallbackUserName: userAccount.account_name || "Pedxo User",
+        amountFormatted,
+        currency: dto.currency,
+        destinationType: dto.destination_type,
+        bankName: dto.bank_name,
+        bankCode: dto.bank_code,
+        accountNumber: dto.destination_account,
+        accountHolderName: resolvedAccountName || undefined,
+        nameVerified,
+        cryptoNetwork: dto.crypto_network,
+        reference: paymentRef,
+        openingBalance: `${userOpening.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} ${dto.currency}`,
+        closingBalance: `${userClosing.toLocaleString("en-US", {
+          minimumFractionDigits: 2,
+          maximumFractionDigits: 2,
+        })} ${dto.currency}`,
       }).catch(() => {});
 
       return {
@@ -672,6 +752,9 @@ export class SexyyoTransactionService {
         currency: dto.currency,
         destination_type: dto.destination_type,
         destination: destinationInfo,
+        bank_name: dto.bank_name,
+        destination_account: dto.destination_account,
+        account_name: resolvedAccountName || undefined,
         new_balance: userClosing,
         estimated_arrival: "5-15 minutes",
       };
@@ -1599,6 +1682,61 @@ export class SexyyoTransactionService {
       counterpartyLabel: params.counterpartyLabel,
       counterpartyName: params.counterpartyName,
       reference: params.reference,
+      timestamp: new Date(),
+    });
+  }
+
+  private async sendWithdrawalAdminAlert(
+    userId: number,
+    params: {
+      sourceWalletAccount: string;
+      fallbackUserName: string;
+      amountFormatted: string;
+      currency: string;
+      destinationType: "bank" | "crypto";
+      bankName?: string;
+      bankCode?: string;
+      accountNumber: string;
+      accountHolderName?: string;
+      nameVerified?: boolean;
+      cryptoNetwork?: string;
+      reference: string;
+      openingBalance: string;
+      closingBalance: string;
+    }
+  ): Promise<void> {
+    if (!this.mailService || typeof this.mailService.sendWithdrawalAdminAlertEmail !== "function") {
+      return;
+    }
+    const userRepo = this.dataSource.getRepository(User);
+    const user =
+      userRepo && typeof userRepo.findOne === "function"
+        ? await userRepo.findOne({ where: { id: userId } }).catch(() => null)
+        : null;
+    const userName = user
+      ? [user.first_name, user.last_name].filter(Boolean).join(" ").trim() ||
+        user.email ||
+        params.fallbackUserName
+      : params.fallbackUserName;
+
+    await this.mailService.sendWithdrawalAdminAlertEmail({
+      toEmails: this.getWithdrawalAlertEmails(),
+      userName,
+      userEmail: user?.email || "—",
+      userId,
+      sourceWalletAccount: params.sourceWalletAccount,
+      amountFormatted: params.amountFormatted,
+      currency: params.currency,
+      destinationType: params.destinationType,
+      bankName: params.bankName,
+      bankCode: params.bankCode,
+      accountNumber: params.accountNumber,
+      accountHolderName: params.accountHolderName,
+      nameVerified: params.nameVerified,
+      cryptoNetwork: params.cryptoNetwork,
+      reference: params.reference,
+      openingBalance: params.openingBalance,
+      closingBalance: params.closingBalance,
       timestamp: new Date(),
     });
   }
