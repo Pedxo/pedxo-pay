@@ -6,6 +6,7 @@ import {
   GoneException,
   HttpCode,
   HttpStatus,
+  Optional,
   Param,
   ParseIntPipe,
   Post,
@@ -13,6 +14,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { SexyyoTransactionService } from "../services/sexyyo-transaction.service";
+import { NigerianBanksService } from "../services/nigerian-banks.service";
 import {
   CreateBeneficiaryDto,
   CreateFxQuoteDto,
@@ -30,8 +32,41 @@ import { Currency } from "src/modules/account/dto/account.dto";
 @Controller("sexyyo/transaction")
 export class SexyyoTransactionController {
   constructor(
-    private readonly transactionService: SexyyoTransactionService
+    private readonly transactionService: SexyyoTransactionService,
+    @Optional() private readonly nigerianBanksService?: NigerianBanksService
   ) {}
+
+  @Get("warmup")
+  async warmup() {
+    return this.transactionService.warmup();
+  }
+
+  @Get("banks/ng")
+  @UseGuards(SexyyoJwtGuard)
+  async getNigerianBanks() {
+    return {
+      banks: this.nigerianBanksService
+        ? await this.nigerianBanksService.listNigerianBanks()
+        : [],
+    };
+  }
+
+  @Get("banks/ng/resolve")
+  @UseGuards(SexyyoJwtGuard)
+  async resolveNigerianBankAccount(
+    @Query("account_number") accountNumber: string,
+    @Query("bank_code") bankCode: string
+  ) {
+    if (!this.nigerianBanksService) {
+      return {
+        resolved: false,
+        requires_manual_name: true,
+        account_number: accountNumber,
+        bank_code: bankCode,
+      };
+    }
+    return this.nigerianBanksService.resolveAccount(accountNumber, bankCode);
+  }
 
   @Post("checkout")
   checkout() {
