@@ -96,71 +96,73 @@ export class NigerianBanksService {
     }
 
     const paystackKey = process.env.PAYSTACK_SECRET_KEY?.trim();
-    if (paystackKey) {
-      try {
-        const response = await fetch(
-          "https://api.paystack.co/bank?country=nigeria&perPage=200",
-          {
-            headers: {
-              Authorization: `Bearer ${paystackKey}`,
-              "Content-Type": "application/json",
-            },
-            signal: AbortSignal.timeout(5000),
-          },
-        );
-        if (response.ok) {
-          const body: any = await response.json();
-          if (body?.status && Array.isArray(body?.data) && body.data.length > 0) {
-            const mapped: NigerianBank[] = body.data
-              .filter((item: any) => item?.active !== false && item?.code && item?.name)
-              .map((item: any) => ({
-                name: String(item.name).trim(),
-                code: String(item.code).trim(),
-                slug: String(item.slug || "").trim(),
-              }));
-            const sorted = this.deduplicateAndSort([
-              ...mapped,
-              ...FALLBACK_NIGERIAN_BANKS,
-            ]);
-            this.cachedBanks = {
-              list: sorted,
-              expiresAt: Date.now() + BANK_CACHE_TTL_MS,
-            };
-            return sorted;
-          }
-        }
-      } catch (err: any) {
-        this.logger.warn(`Paystack bank list fetch failed: ${err?.message || err}`);
-      }
-    }
+    const paystackHeaders: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(paystackKey ? { Authorization: `Bearer ${paystackKey}` } : {}),
+    };
 
-    try {
-      const response = await fetch("https://nigerianbanks.xyz", {
+    const [paystackResult, publicBanksResult] = await Promise.allSettled([
+      fetch("https://api.paystack.co/bank?country=nigeria&perPage=500", {
+        headers: paystackHeaders,
         signal: AbortSignal.timeout(5000),
-      });
-      if (response.ok) {
+      }).then(async (response) => {
+        if (!response.ok) return [] as NigerianBank[];
+        const body: any = await response.json();
+        if (body?.status && Array.isArray(body?.data) && body.data.length > 0) {
+          return body.data
+            .filter((item: any) => item?.active !== false && item?.code && item?.name)
+            .map((item: any) => ({
+              name: String(item.name).trim(),
+              code: String(item.code).trim(),
+              slug: String(item.slug || "").trim(),
+            })) as NigerianBank[];
+        }
+        return [] as NigerianBank[];
+      }),
+      fetch("https://nigerianbanks.xyz", {
+        signal: AbortSignal.timeout(5000),
+      }).then(async (response) => {
+        if (!response.ok) return [] as NigerianBank[];
         const body: any = await response.json();
         if (Array.isArray(body) && body.length > 0) {
-          const mapped: NigerianBank[] = body
+          return body
             .filter((item: any) => item?.code && item?.name)
             .map((item: any) => ({
               name: String(item.name).trim(),
               code: String(item.code).trim(),
               slug: String(item.slug || "").trim(),
-            }));
-          const sorted = this.deduplicateAndSort([
-            ...mapped,
-            ...FALLBACK_NIGERIAN_BANKS,
-          ]);
-          this.cachedBanks = {
-            list: sorted,
-            expiresAt: Date.now() + BANK_CACHE_TTL_MS,
-          };
-          return sorted;
+            })) as NigerianBank[];
         }
-      }
-    } catch (err: any) {
-      this.logger.warn(`Public Nigerian banks list fetch failed: ${err?.message || err}`);
+        return [] as NigerianBank[];
+      }),
+    ]);
+
+    const combined: NigerianBank[] = [];
+    if (paystackResult.status === "fulfilled") {
+      combined.push(...paystackResult.value);
+    } else {
+      this.logger.warn(
+        `Paystack bank list fetch failed: ${paystackResult.reason?.message || paystackResult.reason}`,
+      );
+    }
+    if (publicBanksResult.status === "fulfilled") {
+      combined.push(...publicBanksResult.value);
+    } else {
+      this.logger.warn(
+        `Public Nigerian banks list fetch failed: ${publicBanksResult.reason?.message || publicBanksResult.reason}`,
+      );
+    }
+
+    if (combined.length > 0) {
+      const sorted = this.deduplicateAndSort([
+        ...combined,
+        ...FALLBACK_NIGERIAN_BANKS,
+      ]);
+      this.cachedBanks = {
+        list: sorted,
+        expiresAt: Date.now() + BANK_CACHE_TTL_MS,
+      };
+      return sorted;
     }
 
     return this.deduplicateAndSort(FALLBACK_NIGERIAN_BANKS);

@@ -14,6 +14,7 @@ import {
   UseGuards,
 } from "@nestjs/common";
 import { SexyyoTransactionService } from "../services/sexyyo-transaction.service";
+import { warmHangautServer } from "../utils/hangaut-warmup";
 import { NigerianBanksService } from "../services/nigerian-banks.service";
 import {
   CreateBeneficiaryDto,
@@ -38,6 +39,7 @@ export class SexyyoTransactionController {
 
   @Get("warmup")
   async warmup() {
+    warmHangautServer();
     return this.transactionService.warmup();
   }
 
