@@ -582,13 +582,17 @@ export class SexyyoTransactionService {
         throw new BadRequestException("Please select a destination bank.");
       }
       if (this.nigerianBanksService && dto.bank_code?.trim()) {
-        const resolved = await this.nigerianBanksService.resolveAccount(
-          cleanAcct,
-          dto.bank_code.trim()
-        );
-        if (resolved.resolved && resolved.account_name) {
-          resolvedAccountName = resolved.account_name;
-          nameVerified = true;
+        try {
+          const resolved = await this.nigerianBanksService.resolveAccount(
+            cleanAcct,
+            dto.bank_code.trim()
+          );
+          if (resolved.resolved && resolved.account_name) {
+            resolvedAccountName = resolved.account_name;
+            nameVerified = true;
+          }
+        } catch {
+          // Allow manual account holder name fallback if lookup provider fails
         }
       }
       if (!resolvedAccountName) {

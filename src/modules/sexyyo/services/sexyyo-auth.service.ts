@@ -30,6 +30,7 @@ import {
   findValidCountry,
   validateAndNormalizePhone,
 } from "../utils/countries";
+import { warmHangautServer } from "../utils/hangaut-warmup";
 
 @Injectable()
 export class SexyyoAuthService {
@@ -278,6 +279,7 @@ export class SexyyoAuthService {
   }
 
   async login(dto: SexyyoLoginDto) {
+    warmHangautServer(true);
     const cleanEmail = dto.email.toLowerCase().trim();
     const now = Date.now();
     const attempt = this.loginAttemptsMap.get(cleanEmail);
@@ -505,6 +507,7 @@ export class SexyyoAuthService {
   }
 
   async getMe(userId: number) {
+    warmHangautServer();
     const user = await this.userRepo.findOne({
       where: { id: userId },
       relations: ["accounts"],
