@@ -44,7 +44,6 @@ export class SexyyoTransactionController {
   }
 
   @Get("banks/ng")
-  @UseGuards(SexyyoJwtGuard)
   async getNigerianBanks() {
     return {
       banks: this.nigerianBanksService
