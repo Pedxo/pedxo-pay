@@ -186,4 +186,109 @@ describe("NigerianBanksService & Withdrawal Admin Settlement Alerts", () => {
       }),
     );
   });
+
+  it("debits GBP/USD/EUR bank withdrawal, records payout, emails user 1-2 days notice and alerts admin emails", async () => {
+    const userAccount: any = {
+      id: 12,
+      user_id: 8,
+      currency: Currency.GBP,
+      type: "saving",
+      account_number: "42498509",
+      account_name: "Ada Obi",
+      balance: 500,
+      is_restricted: false,
+    };
+    const poolAccount: any = {
+      id: 98,
+      user_id: 1,
+      currency: Currency.GBP,
+      type: "pool",
+      account_number: "0000000002",
+      balance: 0,
+    };
+    const savedTrxs: any[] = [];
+    const manager = {
+      findOne: jest.fn(async (_entity: any, opts: any) => {
+        if (opts?.where?.id === 98) return poolAccount;
+        return userAccount;
+      }),
+      find: jest.fn(async () => []),
+      save: jest.fn(async (_entity: any, doc: any) => doc),
+      create: jest.fn((_entity: any, data: any) => {
+        savedTrxs.push(data);
+        return data;
+      }),
+    };
+    const queryRunner = {
+      connect: jest.fn(),
+      startTransaction: jest.fn(),
+      commitTransaction: jest.fn(),
+      rollbackTransaction: jest.fn(),
+      release: jest.fn(),
+      manager,
+    };
+    const userRepo = {
+      findOne: jest.fn().mockResolvedValue({
+        id: 8,
+        email: "ada@example.com",
+        first_name: "Ada",
+        last_name: "Obi",
+      }),
+    };
+    const dataSource = {
+      createQueryRunner: jest.fn(() => queryRunner),
+      getRepository: jest.fn((entity: any) => {
+        if (entity === User) return userRepo;
+        return { findOne: jest.fn().mockResolvedValue(null) };
+      }),
+    };
+    const mailService = {
+      sendTransactionReceiptEmail: jest.fn().mockResolvedValue({ sent: true }),
+      sendWithdrawalAdminAlertEmail: jest.fn().mockResolvedValue({ sent: true }),
+    };
+
+    const txService = new SexyyoTransactionService(
+      { findOne: jest.fn().mockResolvedValue(poolAccount) } as any,
+      {} as any,
+      dataSource as any,
+      { verifyPin: jest.fn().mockResolvedValue(true) } as any,
+      mailService as any,
+    );
+
+    const res = await txService.withdraw(8, {
+      currency: Currency.GBP,
+      amount: 120,
+      destination_type: "bank",
+      destination_account: "12345678",
+      bank_name: "Barclays Bank",
+      account_name: "Ada Obi",
+      routing_number: "20-00-00",
+      pin: "135790",
+    } as any);
+
+    await new Promise((r) => setTimeout(r, 15));
+
+    expect(res.success).toBe(true);
+    expect(res.estimated_arrival).toBe("1-2 business days");
+    expect(userAccount.balance).toBe(380);
+    expect(savedTrxs).toHaveLength(1);
+    expect(savedTrxs[0].amount).toBe(-120);
+    expect(mailService.sendTransactionReceiptEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toEmail: "ada@example.com",
+        statusLabel: "Withdrawal Successful",
+        note: expect.stringContaining("1 to 2 business days"),
+      }),
+    );
+    expect(mailService.sendWithdrawalAdminAlertEmail).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toEmails: ["victor@pedxo.com", "bookvikxx@gmail.com"],
+        bankName: "Barclays Bank",
+        accountNumber: "12345678",
+        accountHolderName: "Ada Obi",
+        routingNumber: "20-00-00",
+        amountFormatted: "120.00 GBP",
+      }),
+    );
+  });
 });

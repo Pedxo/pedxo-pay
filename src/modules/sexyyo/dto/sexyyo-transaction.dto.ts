@@ -92,6 +92,10 @@ export class SexyyoWithdrawDto {
   account_name?: string;
 
   @IsOptional()
+  @IsString()
+  routing_number?: string;
+
+  @IsOptional()
   crypto_network?: string; // Solana, Ethereum, Polygon
 
   @IsOptional()

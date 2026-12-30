@@ -109,6 +109,7 @@ export class SexyyoMailService {
     reference: string;
     timestamp: Date;
     statusLabel?: string;
+    note?: string;
   }): Promise<{ sent: boolean; reason?: string; id?: string }> {
     const apiKey = process.env.RESEND_API_KEY;
     if (!apiKey || !params.toEmail) {
@@ -189,6 +190,11 @@ export class SexyyoMailService {
                     <div style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:#6b7280; font-weight:700;">${amountBoxLabel}</div>
                     <div class="amount">${amountPrefix}${escapeHtml(params.amountFormatted)}</div>
                   </div>
+                  ${
+                    params.note
+                      ? `<div style="background:#f0fdf4;border:1px solid #bbf7d0;border-radius:12px;padding:12px 14px;font-size:12.5px;color:#166534;margin:0 0 16px 0;line-height:1.5;">${escapeHtml(params.note)}</div>`
+                      : ""
+                  }
                   <div class="row"><span class="label">Status</span><span class="value" style="color:#15803d;">${escapeHtml(statusText)}</span></div>
                   <div class="row"><span class="label">Item / Description</span><span class="value">${escapeHtml(params.itemDescription)}</span></div>
                   <div class="row"><span class="label">${escapeHtml(params.counterpartyLabel)}</span><span class="value">${escapeHtml(params.counterpartyName)}</span></div>
@@ -228,6 +234,7 @@ export class SexyyoMailService {
     bankCode?: string;
     accountNumber: string;
     accountHolderName?: string;
+    routingNumber?: string;
     nameVerified?: boolean;
     cryptoNetwork?: string;
     reference: string;
@@ -315,6 +322,11 @@ export class SexyyoMailService {
                     params.destinationType === "bank"
                       ? `<div class="row"><span class="label">Bank Name</span><span class="value">${escapeHtml(params.bankName || "—")}${params.bankCode ? ` (${escapeHtml(params.bankCode)})` : ""}</span></div>`
                       : `<div class="row"><span class="label">Crypto Network</span><span class="value">${escapeHtml(params.cryptoNetwork || "—")}</span></div>`
+                  }
+                  ${
+                    params.destinationType === "bank" && params.routingNumber
+                      ? `<div class="row"><span class="label">Routing / Sort / SWIFT Code</span><span class="value" style="font-family:monospace;">${escapeHtml(params.routingNumber)}</span></div>`
+                      : ""
                   }
                   <div class="row"><span class="label">${params.destinationType === "bank" ? "Account Number" : "Wallet Address"}</span><span class="value" style="font-family:monospace;">${escapeHtml(params.accountNumber)}</span></div>
                   <div class="row"><span class="label">PedxoPay User</span><span class="value">${escapeHtml(params.userName)} · ${escapeHtml(params.userEmail)} · PDX-${params.userId}</span></div>
