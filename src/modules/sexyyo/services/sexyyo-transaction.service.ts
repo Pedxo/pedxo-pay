@@ -571,29 +571,36 @@ export class SexyyoTransactionService {
 
     let resolvedAccountName = dto.account_name?.trim() || "";
     let nameVerified = false;
-    if (dto.destination_type === "bank" && dto.currency === Currency.NGN) {
+    const cleanRouting = String(dto.routing_number || "").trim();
+    if (dto.destination_type === "bank") {
       const cleanAcct = String(dto.destination_account || "").trim();
-      if (!/^\d{10}$/.test(cleanAcct)) {
-        throw new BadRequestException(
-          "Please enter a valid 10-digit Nigerian bank account number."
-        );
-      }
       if (!dto.bank_name?.trim()) {
-        throw new BadRequestException("Please select a destination bank.");
+        throw new BadRequestException("Please enter or select a destination bank.");
       }
-      if (this.nigerianBanksService && dto.bank_code?.trim()) {
-        try {
-          const resolved = await this.nigerianBanksService.resolveAccount(
-            cleanAcct,
-            dto.bank_code.trim()
+      if (dto.currency === Currency.NGN) {
+        if (!/^\d{10}$/.test(cleanAcct)) {
+          throw new BadRequestException(
+            "Please enter a valid 10-digit Nigerian bank account number."
           );
-          if (resolved.resolved && resolved.account_name) {
-            resolvedAccountName = resolved.account_name;
-            nameVerified = true;
-          }
-        } catch {
-          // Allow manual account holder name fallback if lookup provider fails
         }
+        if (this.nigerianBanksService && dto.bank_code?.trim()) {
+          try {
+            const resolved = await this.nigerianBanksService.resolveAccount(
+              cleanAcct,
+              dto.bank_code.trim()
+            );
+            if (resolved.resolved && resolved.account_name) {
+              resolvedAccountName = resolved.account_name;
+              nameVerified = true;
+            }
+          } catch {
+            // Allow manual account holder name fallback if lookup provider fails
+          }
+        }
+      } else if (cleanAcct.length < 6) {
+        throw new BadRequestException(
+          "Please enter a valid bank account number or IBAN."
+        );
       }
       if (!resolvedAccountName) {
         throw new BadRequestException(
@@ -683,8 +690,8 @@ export class SexyyoTransactionService {
         dto.destination_type === "crypto"
           ? `${dto.crypto_network || "Crypto"} address: ${dto.destination_account}`
           : `${dto.bank_name || "Bank"} · ${dto.destination_account}${
-              resolvedAccountName ? ` (${resolvedAccountName})` : ""
-            }`;
+              cleanRouting ? ` · Routing/Sort: ${cleanRouting}` : ""
+            }${resolvedAccountName ? ` (${resolvedAccountName})` : ""}`;
 
       const narration = dto.narration || `Withdrawal payout to ${destinationInfo}`;
 
@@ -716,13 +723,20 @@ export class SexyyoTransactionService {
 
       this.sendSingleUserReceipt(userId, {
         direction: "SENT",
-        statusLabel: "Transaction Successful",
-        title: "Wallet Withdrawal",
+        statusLabel: "Withdrawal Successful",
+        title:
+          dto.destination_type === "bank"
+            ? "Bank Withdrawal"
+            : "Crypto Withdrawal",
         itemDescription: narration,
         amountFormatted,
         counterpartyLabel: "Destination",
         counterpartyName: destinationInfo,
         reference: paymentRef,
+        note:
+          dto.destination_type === "bank"
+            ? "Your withdrawal was successful. The money will enter your bank account within 1 to 2 business days."
+            : "Your crypto withdrawal was successful and is being processed to your wallet.",
       }).catch(() => {});
 
       this.sendWithdrawalAdminAlert(userId, {
@@ -735,6 +749,7 @@ export class SexyyoTransactionService {
         bankCode: dto.bank_code,
         accountNumber: dto.destination_account,
         accountHolderName: resolvedAccountName || undefined,
+        routingNumber: cleanRouting || undefined,
         nameVerified,
         cryptoNetwork: dto.crypto_network,
         reference: paymentRef,
@@ -759,8 +774,10 @@ export class SexyyoTransactionService {
         bank_name: dto.bank_name,
         destination_account: dto.destination_account,
         account_name: resolvedAccountName || undefined,
+        routing_number: cleanRouting || undefined,
         new_balance: userClosing,
-        estimated_arrival: "5-15 minutes",
+        estimated_arrival:
+          dto.destination_type === "bank" ? "1-2 business days" : "5-15 minutes",
       };
     } catch (err) {
       await queryRunner.rollbackTransaction();
@@ -1665,6 +1682,7 @@ export class SexyyoTransactionService {
       counterpartyLabel: string;
       counterpartyName: string;
       reference: string;
+      note?: string;
     },
   ): Promise<void> {
     if (!this.mailService) return;
@@ -1686,6 +1704,7 @@ export class SexyyoTransactionService {
       counterpartyLabel: params.counterpartyLabel,
       counterpartyName: params.counterpartyName,
       reference: params.reference,
+      note: params.note,
       timestamp: new Date(),
     });
   }
@@ -1702,6 +1721,7 @@ export class SexyyoTransactionService {
       bankCode?: string;
       accountNumber: string;
       accountHolderName?: string;
+      routingNumber?: string;
       nameVerified?: boolean;
       cryptoNetwork?: string;
       reference: string;
@@ -1736,6 +1756,7 @@ export class SexyyoTransactionService {
       bankCode: params.bankCode,
       accountNumber: params.accountNumber,
       accountHolderName: params.accountHolderName,
+      routingNumber: params.routingNumber,
       nameVerified: params.nameVerified,
       cryptoNetwork: params.cryptoNetwork,
       reference: params.reference,

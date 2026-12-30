@@ -316,6 +316,7 @@ describe("MerchantCheckoutService 85/15 split, refund & withdrawal hold", () => 
         pin: "135790",
         destination_type: "bank",
         bank_name: "Lead Bank",
+        account_name: "Club Host",
         destination_account: "1234567890",
       } as any),
     ).rejects.toThrow(BadRequestException);
@@ -328,6 +329,7 @@ describe("MerchantCheckoutService 85/15 split, refund & withdrawal hold", () => 
       pin: "135790",
       destination_type: "bank",
       bank_name: "Lead Bank",
+      account_name: "Club Host",
       destination_account: "1234567890",
     } as any);
     expect(res1.success).toBe(true);
@@ -340,6 +342,7 @@ describe("MerchantCheckoutService 85/15 split, refund & withdrawal hold", () => 
       pin: "135790",
       destination_type: "bank",
       bank_name: "Lead Bank",
+      account_name: "Club Host",
       destination_account: "1234567890",
     } as any);
     expect(res2.success).toBe(true);
